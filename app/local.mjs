@@ -18,13 +18,15 @@ export function memoryStore() {
   const notes = new Map();
   const copy = (n) => ({ ...n });
   return {
-    async list(limit) {
-      const all = [...notes.values()].sort((a, b) => (a.id < b.id ? 1 : -1));
+    async list(limit, { after = null } = {}) {
+      const all = [...notes.values()].sort((a, b) => (a.id < b.id ? 1 : -1)).filter((n) => after === null || n.id < after);
       return { notes: all.slice(0, limit).map(copy), more: all.length > limit };
     },
-    async create(note) {
-      if (notes.has(note.id)) throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+    async create(note, { max }) {
+      if (notes.has(note.id)) throw Object.assign(new Error('exists'), { name: 'TransactionCanceledException' });
+      if (notes.size >= max) return false;
       notes.set(note.id, copy(note));
+      return true;
     },
     async update(id, changes, at) {
       const note = notes.get(id);
@@ -47,7 +49,7 @@ export function toEvent(req, body) {
     rawQueryString: url.search.slice(1),
     headers,
     cookies: headers.cookie ? headers.cookie.split(';').map((c) => c.trim()) : undefined,
-    requestContext: { http: { method: req.method, path: url.pathname } },
+    requestContext: { http: { method: req.method, path: url.pathname, sourceIp: req.socket.remoteAddress } },
     body: body.toString('base64'),
     isBase64Encoded: true,
   };
@@ -71,7 +73,7 @@ export function serve({ port = Number(process.env.PORT ?? 8787), code = process.
     req.on('end', async () => {
       const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});
       res.writeHead(out.statusCode, { ...out.headers, ...(out.cookies ? { 'Set-Cookie': out.cookies } : {}) });
-      res.end(out.body);
+      res.end(out.isBase64Encoded ? Buffer.from(out.body, 'base64') : out.body);
     });
   });
   server.listen(port, '127.0.0.1', () => {

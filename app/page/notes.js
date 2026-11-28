@@ -10,6 +10,8 @@
   const NAME_KEY = 'shared-notes:name';
   const REFRESH_MS = 30_000;
   const MAX_TEXT = 4000;
+  const MAX_SHOWN = 500; // notes the page holds; export has them all
+  const BUSY = 'The notes are busy. Try again in a moment.';
 
   const state = { notes: [], more: false, session: null, query: '', busy: new Set(), trace: [] };
 
@@ -27,10 +29,10 @@
       if (method === 'DELETE') return 'Delete a note';
       return body && 'pinned' in body ? (body.pinned ? 'Pin a note' : 'Unpin a note') : 'Edit a note';
     }
-    return { '/api/where': 'Read where it runs', '/api/invite': 'Make an invite link', '/api/export': 'Export notes' }[path] ?? path;
+    return { '/api/where': 'Read where it runs', '/api/invite': 'Make an invite link', '/api/export': 'Export notes' }[path.split('?')[0]] ?? path;
   }
 
-  async function api(method, path, body, { as = 'json' } = {}) {
+  async function api(method, path, body, { tries = 3 } = {}) {
     for (let attempt = 0; ; attempt += 1) {
       const started = performance.now();
       let res;
@@ -46,16 +48,20 @@
         throw new Problem(0, "Can't reach your notes. Check your connection, then try again.");
       }
       record(describe(method, path, body), res, performance.now() - started);
-      // Busy (AWS throttled a request): wait a moment and try again, twice at most.
-      if ((res.status === 429 || res.status === 503) && attempt < 2) {
-        await sleep(400 * 3 ** attempt);
+      // Busy (AWS throttled a request): wait a moment and try again. An answer that asks for a long wait (too many wrong
+      // codes) is shown instead.
+      const wait = Number(res.headers.get('Retry-After')) || 0;
+      if ((res.status === 429 || res.status === 503) && wait <= 2 && attempt < tries - 1) {
+        await sleep(wait ? wait * 1000 : Math.min(400 * 3 ** attempt, 4000));
         continue;
       }
       if (res.status === 204) return null;
-      if (res.ok) return as === 'text' ? res.text() : res.json();
+      if (res.ok) return res.json();
       const data = await res.json().catch(() => null);
       if (res.status === 401 && path !== '/api/session') showSignIn('Your session ended. Enter the team code again.');
-      throw new Problem(res.status, data?.error ?? 'Something went wrong. Try again.');
+      // AWS answers 429 itself, without the app's words, when every request the app may run at once is taken.
+      const busy = res.status === 429 || res.status === 503;
+      throw new Problem(res.status, data?.error ?? (busy ? BUSY : 'Something went wrong. Try again.'));
     }
   }
 
@@ -162,16 +168,36 @@
 
   // ---- Notes --------------------------------------------------------------------------------------------------------
 
+  // The newest MAX_SHOWN notes, asked for a page at a time.
   async function loadNotes({ quiet = false } = {}) {
     try {
-      const data = await api('GET', '/api/notes');
-      state.notes = data.notes;
-      state.more = data.more;
+      const notes = [];
+      let next = null;
+      do {
+        const page = await api('GET', `/api/notes${next ? `?after=${next}` : ''}`);
+        notes.push(...page.notes);
+        next = page.next;
+      } while (next && notes.length < MAX_SHOWN);
+      state.notes = notes.slice(0, MAX_SHOWN);
+      state.more = Boolean(next) || notes.length > MAX_SHOWN;
       banner('');
       render();
     } catch (err) {
       if (!quiet && err.status !== 401) banner(err.message);
     }
+  }
+
+  // The refresh every 30 seconds asks only for the newest page: new notes, and changes to recent ones, at a small cost
+  // to the table. The older notes it keeps as they were; all are read again when the page comes back into view.
+  async function loadNewest() {
+    try {
+      const page = await api('GET', '/api/notes');
+      const oldest = page.next && page.notes.length ? page.notes[page.notes.length - 1].id : null;
+      const notes = [...page.notes, ...(oldest ? state.notes.filter((n) => n.id < oldest) : [])];
+      state.notes = notes.slice(0, MAX_SHOWN);
+      state.more = oldest ? state.more || notes.length > MAX_SHOWN : false;
+      render();
+    } catch { /* the next refresh tries again */ }
   }
 
   // A refresh never redraws over a note someone is editing or about to delete.
@@ -393,10 +419,22 @@
     setTimeout(() => { button.textContent = 'Copy link'; }, 2500);
   }
 
+  // The server sends the notes in pages; the file is every page joined, saved once the last one is in.
   async function exportNotes() {
+    const button = $('[data-export]');
+    button.disabled = true;
     try {
-      const text = await api('GET', '/api/export', null, { as: 'text' });
-      const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
+      const parts = [];
+      let count = 0;
+      let after = '';
+      do {
+        const page = await api('GET', `/api/export${after ? `?after=${after}` : ''}`, null, { tries: 6 });
+        parts.push(page.markdown);
+        count += page.count;
+        after = page.next ?? '';
+        if (after) button.textContent = `Exporting… ${count.toLocaleString('en-US')}`;
+      } while (after);
+      const url = URL.createObjectURL(new Blob(parts, { type: 'text/markdown' }));
       const day = new Date().toISOString().slice(0, 10);
       const a = el('a', { href: url, download: `shared-notes-${day}.md` });
       document.body.append(a);
@@ -405,6 +443,9 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       banner(err.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Export';
     }
   }
 
@@ -475,7 +516,7 @@
 
   // Other people's notes arrive every 30 seconds while the page is open, and at once when it comes back into view.
   setInterval(() => {
-    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });
+    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();
   }, REFRESH_MS);
   document.addEventListener('visibilitychange', () => {
     if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });
@@ -498,14 +539,22 @@
     if (code !== null) signIn(code, { fromLink: true });
   });
 
-  (async () => {
-    const code = takeInvite();
-    if (code !== null) return signIn(code, { fromLink: true });
+  // Signed in already, or not. Only "not signed in" asks for the code: when the notes are busy or out of reach, the
+  // page says so and looks again, since someone who came in by an invite link may not have the code.
+  async function start(waitMs = 5000) {
     try {
       state.session = await api('GET', '/api/session');
       await showNotes();
     } catch (err) {
-      showSignIn(err.status === 401 ? '' : err.message);
+      if (err.status === 401) return showSignIn();
+      show('loading');
+      const what = err.message.replace(/ (?:Check your connection, then try again|Try again[^.]*)\.$/, '');
+      $('[data-view="loading"]').textContent = `${what} Trying again in ${Math.round(waitMs / 1000)} seconds…`;
+      setTimeout(() => start(Math.min(waitMs * 2, 60_000)), waitMs);
     }
-  })();
+  }
+
+  const code = takeInvite();
+  if (code !== null) signIn(code, { fromLink: true });
+  else start();
 })();

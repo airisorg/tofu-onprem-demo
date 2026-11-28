@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { memoryStore } from './local.mjs';
 
 const require = createRequire(import.meta.url);
@@ -34,14 +35,16 @@ function setup({ env = ENV, local = false, store = memoryStore(), code = CODE } 
   });
   t.cookie = null;
   /** One request, as a Lambda function URL sends it. A session cookie the app sets is kept for the next request. */
-  t.call = async (method, path, { body, headers = {}, cookie = t.cookie, raw } = {}) => {
+  t.call = async (method, path, { body, headers = {}, cookie = t.cookie, raw, ip } = {}) => {
     const h = { host: HOST, ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...headers };
     if (method !== 'GET' && !('sec-fetch-site' in h)) h['sec-fetch-site'] = 'same-origin';
+    const [rawPath, rawQueryString = ''] = path.split('?');
     const out = await t.app.handle({
-      rawPath: path,
+      rawPath,
+      rawQueryString,
       headers: h,
       cookies: cookie ? [cookie] : undefined,
-      requestContext: { http: { method } },
+      requestContext: { http: { method, ...(ip ? { sourceIp: ip } : {}) } },
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
       isBase64Encoded: false,
     }, { invokedFunctionArn: FUNCTION_ARN });
@@ -156,11 +159,95 @@ test('a wrong code re-reads a rotated secret at most once in 30 seconds', async 
   assert.equal(t.reads - before, 1);
 });
 
-test('a team code shorter than 12 characters is refused with what to do', async () => {
-  const t = setup({ code: 'short' });
-  const res = await t.call('POST', '/api/session', { body: { code: 'short' } });
-  assert.equal(res.statusCode, 500);
-  assert.match(res.data.error, /shorter than 12 characters\. Ask your AWS admin/);
+test('a team code shorter than 20 characters is refused with what to do, and is read once per 5 minutes', async () => {
+  assert.equal(limits.MIN_CODE_LENGTH, 20);
+  const t = setup({ code: 'a-19-character-code' });
+  for (let i = 0; i < 10; i += 1) {
+    const res = await t.call('POST', '/api/session', { body: { code: 'a-19-character-code' } });
+    assert.equal(res.statusCode, 500);
+    assert.match(res.data.error, /shorter than 20 characters\. Ask your AWS admin/);
+  }
+  assert.equal(t.reads, 1, 'refusing every sign-in does not read Secrets Manager each time');
+  t.clock += limits.CODE_CACHE_MS;
+  t.code = 'a-longer-team-code-set-by-the-admin';
+  assert.equal((await t.call('POST', '/api/session', { body: { code: t.code } })).statusCode, 204);
+  assert.equal(t.reads, 2);
+});
+
+test('a network that sends 20 wrong codes in 10 minutes waits out the rest, and a right code clears no count', async () => {
+  const t = setup();
+  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
+  const A = '198.51.100.7';
+  const B = '203.0.113.9';
+  for (let i = 0; i < limits.WRONG_CODES - 1; i += 1) assert.equal((await send(A, `wrong-code-number-${i}`)).statusCode, 401);
+  assert.equal((await send(A, CODE)).statusCode, 204, 'a right code before the limit signs in');
+  // A guesser who also has a right code (a colleague on the same network) gains no more tries from it.
+  assert.equal((await send(A, 'wrong-code-number-last')).statusCode, 401);
+  assert.equal((await send(A, 'wrong-code-number-more')).statusCode, 429, 'the right code cleared nothing');
+  t.clock += 60_000;
+  const held = await send(A, CODE);
+  assert.equal(held.statusCode, 429, 'the right code too: otherwise the wait would not slow a guesser');
+  assert.equal(held.headers['Retry-After'], String(limits.WRONG_CODE_MS / 1000 - 60));
+  assert.equal(held.data.error, 'Too many wrong codes from your network. Try again in 9 minutes.');
+  assert.equal((await send(B, CODE)).statusCode, 204, 'another address is not held');
+  const reads = t.reads;
+  assert.equal((await send(A, 'wrong-code-number-x')).statusCode, 429);
+  assert.equal(t.reads, reads, 'a held address costs no Secrets Manager read');
+  t.clock += limits.WRONG_CODE_MS - 60_000;
+  assert.equal((await send(A, CODE)).statusCode, 204, 'after the 10 minutes the address may try again');
+});
+
+test('an IPv6 network is counted as one: its first 64 bits, as one home or office is given', async () => {
+  const { networkOf } = require('./server.js');
+  assert.equal(networkOf('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1:2::/64');
+  assert.equal(networkOf('2001:0db8:0001:0002::1'), '2001:db8:1:2::/64');
+  assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(networkOf('2001:DB8::ffff:1%eth0'), '2001:db8:0:0::/64');
+  assert.equal(networkOf('::ffff:198.51.100.7'), '198.51.100.7', 'an IPv4 address written as IPv6 is that IPv4 address');
+  assert.equal(networkOf('198.51.100.7'), '198.51.100.7');
+
+  const t = setup();
+  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
+  for (let i = 0; i < limits.WRONG_CODES; i += 1) assert.equal((await send(`2001:db8:5:6::${(i + 1).toString(16)}`, `wrong-code-number-${i}`)).statusCode, 401);
+  assert.equal((await send('2001:db8:5:6:ffff:ffff:ffff:ffff', CODE)).statusCode, 429, 'a new address in the same /64 is held');
+  assert.equal((await send('2001:db8:5:7::1', CODE)).statusCode, 204, 'the next /64 is another network');
+});
+
+test('once 200 wrong codes came from anywhere, every sign-in waits; people signed in are not affected', async () => {
+  const t = setup();
+  await t.signIn();
+  const session = t.cookie;
+  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
+  // One wrong code from each of 200 networks: no network reaches its own limit.
+  for (let n = 0; n < limits.ALL_WRONG_CODES; n += 1) assert.equal((await send(`198.18.0.${n}`, 'wrong-code-number-x')).statusCode, 401);
+  const held = await send('203.0.113.9', CODE);
+  assert.equal(held.statusCode, 429, 'a right code from a new network waits too');
+  assert.equal(held.data.error, 'Too many wrong codes were sent to this page. Try again in 10 minutes.');
+  assert.equal((await t.call('GET', '/api/notes', { cookie: session })).statusCode, 200, 'a signed-in browser keeps working');
+  t.clock += limits.WRONG_CODE_MS;
+  assert.equal((await send('198.19.0.0', 'wrong-code-after-wait')).statusCode, 401);
+  assert.equal((await send('203.0.113.9', CODE)).statusCode, 204, 'after 10 minutes sign-ins work again, and one wrong code does not lock everyone');
+  for (let n = 1; n < limits.ALL_WRONG_CODES; n += 1) assert.equal((await send(`198.19.0.${n}`, 'wrong-code-after-wait')).statusCode, 401);
+  assert.equal((await send('203.0.113.9', CODE)).statusCode, 429, 'a new window counts from zero and locks again at 200');
+});
+
+test('the wrong-code memory stays bounded, forgets the oldest first, and filling it frees no held network', async () => {
+  const t = setup();
+  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
+  const ip = (n) => `198.18.${n >> 8}.${n & 255}`;
+  // Fill the memory with networks whose 10 minutes have passed, a little under the limit for everyone each time.
+  const each = limits.ALL_WRONG_CODES - limits.WRONG_CODES - 10;
+  for (let n = 0; n < limits.MAX_ADDRESSES - 1; n += 1) {
+    if (n % each === 0) t.clock += limits.WRONG_CODE_MS;
+    assert.equal((await send(ip(n), 'wrong-code-number-y')).statusCode, 401);
+  }
+  t.clock += limits.WRONG_CODE_MS;
+  for (let i = 0; i < limits.WRONG_CODES; i += 1) await send('198.51.100.7', `wrong-code-number-${i}`);
+  assert.equal(t.app.networksRemembered(), limits.MAX_ADDRESSES);
+  // New networks past the memory's room push out the oldest, not the network being held.
+  for (let n = 0; n < 9; n += 1) assert.equal((await send(`203.0.113.${n}`, 'wrong-code-number-z')).statusCode, 401);
+  assert.equal(t.app.networksRemembered(), limits.MAX_ADDRESSES);
+  assert.equal((await send('198.51.100.7', CODE)).statusCode, 429);
 });
 
 test('changes from another site are refused, before the session or the body is read', async () => {
@@ -223,18 +310,23 @@ test('note text and names are cleaned and kept within their limits', async () =>
   assert.equal(res.data.note.text, 'Line one\nLine two\ttabbed');
   assert.equal(res.data.note.author, 'Ada Lovelace');
   assert.match(res.data.note.id, /^[0-9a-z]{25}$/);
+  // Half of an emoji on its own is not text: it becomes the replacement character, as one character in the limit.
+  const half = await t.call('POST', '/api/notes', { raw: '{"text":"a\\ud83dz","author":"\\ude00"}' });
+  assert.equal(half.statusCode, 201);
+  assert.deepEqual([half.data.note.text, half.data.note.author], ['a�z', '�']);
+  assert.ok(!half.body.includes('\\ud'), 'and is never sent back as an escape six bytes long');
   assert.equal(res.data.note.pinned, false);
 });
 
 test('notes: add, list newest first, pin, edit and delete', async () => {
   const t = setup();
   await t.signIn();
-  const first = (await t.call('POST', '/api/notes', { body: { text: 'First', author: 'Sam' } })).data.note;
+  const first = (await t.call('POST', '/api/notes', { body: { text: 'First', author: 'Sample teammate' } })).data.note;
   t.clock += 1000;
   const second = (await t.call('POST', '/api/notes', { body: { text: 'Second' } })).data.note;
   let list = (await t.call('GET', '/api/notes')).data;
   assert.deepEqual(list.notes.map((n) => n.text), ['Second', 'First']);
-  assert.equal(list.more, false);
+  assert.equal(list.next, null);
   assert.equal(second.author, '');
 
   t.clock += 1000;
@@ -260,42 +352,116 @@ test('notes: add, list newest first, pin, edit and delete', async () => {
   assert.deepEqual(list.notes.map((n) => n.text), ['First, edited']);
 });
 
-test('the list shows the newest 500 and says there are more', async () => {
-  const t = setup();
+test('the list comes in pages of 50, newest first, each read at half the cost; `next` asks for the one after', async () => {
+  const reads = [];
+  const base = memoryStore();
+  const store = { ...base, list: (limit, opts) => { reads.push({ limit, ...opts }); return base.list(limit, opts); } };
+  const t = setup({ store });
   await t.signIn();
   for (let i = 0; i <= limits.PAGE_SIZE; i += 1) {
     t.clock += 1;
     await t.call('POST', '/api/notes', { body: { text: `Note ${i}` } });
   }
-  const list = (await t.call('GET', '/api/notes')).data;
-  assert.equal(list.notes.length, limits.PAGE_SIZE);
-  assert.equal(list.more, true);
-  assert.equal(list.notes[0].text, `Note ${limits.PAGE_SIZE}`);
+  const first = (await t.call('GET', '/api/notes')).data;
+  assert.equal(limits.PAGE_SIZE, 50);
+  assert.equal(first.notes.length, limits.PAGE_SIZE);
+  assert.equal(first.notes[0].text, `Note ${limits.PAGE_SIZE}`);
+  assert.equal(first.next, first.notes.at(-1).id);
+  const rest = (await t.call('GET', `/api/notes?after=${first.next}`)).data;
+  assert.deepEqual(rest.notes.map((n) => n.text), ['Note 0']);
+  assert.equal(rest.next, null);
+  assert.deepEqual(reads, [{ limit: 50, after: null, consistent: false }, { limit: 50, after: first.next, consistent: false }]);
+  assert.equal((await t.call('GET', '/api/notes?after=../x')).statusCode, 400);
 });
 
-test('export: every note as Markdown, pinned first, as a file to save', async () => {
+test('a page of the longest notes stays well under what Lambda can send back (6 MB)', async () => {
   const t = setup();
   await t.signIn();
-  await t.call('POST', '/api/notes', { body: { text: 'Older', author: 'Sam' } });
+  // The longest a note can be in bytes once sent as JSON: four bytes a character, or two for a quote mark.
+  for (const text of ['😀'.repeat(limits.MAX_TEXT), '"'.repeat(limits.MAX_TEXT)]) {
+    for (let i = 0; i < limits.PAGE_SIZE + 1; i += 1) {
+      t.clock += 1;
+      assert.equal((await t.call('POST', '/api/notes', { body: { text, author: '😀'.repeat(limits.MAX_AUTHOR) } })).statusCode, 201);
+    }
+  }
+  const list = await t.call('GET', '/api/notes');
+  assert.equal(list.data.notes.length, limits.PAGE_SIZE);
+  assert.ok(Buffer.byteLength(list.body) < 1024 * 1024, `${Buffer.byteLength(list.body)} bytes`);
+  const exported = await t.call('GET', '/api/export');
+  assert.ok(Buffer.byteLength(exported.body) < 2 * 1024 * 1024, `${Buffer.byteLength(exported.body)} bytes`);
+});
+
+test('a team keeps at most 5,000 notes: one more is refused with what to do, and a delete makes room', async () => {
+  const t = setup();
+  await t.signIn();
+  let last = null;
+  for (let i = 0; i < limits.MAX_NOTES; i += 1) last = (await t.call('POST', '/api/notes', { body: { text: `n${i}` } })).data.note;
+  const refused = await t.call('POST', '/api/notes', { body: { text: 'one too many' } });
+  assert.equal(refused.statusCode, 409);
+  assert.equal(refused.data.error, 'Your team has 5,000 notes, the most it can keep. Delete some to add more.');
+  assert.equal((await t.call('DELETE', `/api/notes/${last.id}`)).statusCode, 204);
+  assert.equal((await t.call('POST', '/api/notes', { body: { text: 'now it fits' } })).statusCode, 201);
+});
+
+test('export: every note as Markdown, newest first, a pinned one marked', async () => {
+  const t = setup();
+  await t.signIn();
+  await t.call('POST', '/api/notes', { body: { text: 'Older', author: 'Sample teammate' } });
   t.clock += 60_000;
   const pin = (await t.call('POST', '/api/notes', { body: { text: 'Pinned one' } })).data.note;
   t.clock += 60_000;
   await t.call('POST', '/api/notes', { body: { text: 'Newest' } });
   await t.call('PATCH', `/api/notes/${pin.id}`, { body: { pinned: true } });
-  assert.match((await t.call('GET', '/api/export')).body, /\*\*No name · 2026-11-27 12:01 UTC · pinned\*\*\n\nPinned one\n/, 'pinning alone is not an edit');
+  assert.match((await t.call('GET', '/api/export')).data.markdown, /\*\*No name · 2026-11-27 12:01 UTC · pinned\*\*\n\nPinned one\n/, 'pinning alone is not an edit');
   await t.call('PATCH', `/api/notes/${pin.id}`, { body: { text: 'Pinned one, reworded' } });
 
   const res = await t.call('GET', '/api/export');
   assert.equal(res.statusCode, 200);
-  assert.equal(res.headers['Content-Type'], 'text/markdown; charset=utf-8');
-  assert.equal(res.headers['Content-Disposition'], 'attachment; filename="shared-notes-2026-11-27.md"');
   assert.equal(res.headers['Cache-Control'], 'no-store');
-  const md = res.body;
-  assert.match(md, /^# Example team: shared notes\n\nExported 2026-11-27 12:02 UTC\. 3 notes, pinned first, then newest first\.\n/);
-  const order = ['Pinned one', 'Newest', 'Older'].map((s) => md.indexOf(`\n${s}`));
-  assert.deepEqual([...order].sort((a, b) => a - b), order);
-  assert.match(md, /\*\*No name · 2026-11-27 12:01 UTC · edited 2026-11-27 12:02 UTC · pinned\*\*\n\nPinned one/);
-  assert.match(md, /\*\*Sam · 2026-11-27 12:00 UTC\*\*\n\nOlder\n$/);
+  const { markdown: md, count, next } = res.data;
+  assert.deepEqual([count, next], [3, null]);
+  assert.equal(md, [
+    '# Example team: shared notes', '', 'Exported 2026-11-27 12:02 UTC, newest first.', '',
+    '---', '', '**No name · 2026-11-27 12:02 UTC**', '', 'Newest', '',
+    '---', '', '**No name · 2026-11-27 12:01 UTC · edited 2026-11-27 12:02 UTC · pinned**', '', 'Pinned one, reworded', '',
+    '---', '', '**Sample teammate · 2026-11-27 12:00 UTC**', '', 'Older', '',
+  ].join('\n'));
+});
+
+test('export comes in pages of 100 that join into the whole file, each read at half the cost', async () => {
+  const lists = [];
+  const store = memoryStore();
+  const list = store.list;
+  store.list = (limit, opts) => { lists.push({ limit, ...opts }); return list(limit, opts); };
+  const t = setup({ store });
+  await t.signIn();
+  const total = limits.EXPORT_PAGE * 2 + 1;
+  for (let i = 0; i < total; i += 1) {
+    t.clock += 1000;
+    await t.call('POST', '/api/notes', { body: { text: `Note ${i}` } });
+  }
+  lists.length = 0;
+  const pages = [];
+  let after = null;
+  do {
+    const res = await t.call('GET', `/api/export${after ? `?after=${after}` : ''}`);
+    assert.equal(res.statusCode, 200);
+    pages.push(res.data);
+    after = res.data.next;
+  } while (after);
+  assert.deepEqual(pages.map((p) => p.count), [100, 100, 1]);
+  assert.ok(pages[0].markdown.startsWith('# Example team: shared notes') && !pages[1].markdown.includes('# Example team'), 'the heading comes once');
+  const md = pages.map((p) => p.markdown).join('');
+  const order = [...md.matchAll(/\n\nNote (\d+)\n/g)].map((m) => Number(m[1]));
+  assert.deepEqual(order, [...Array(total).keys()].reverse(), 'every note once, newest first');
+  assert.deepEqual(lists, [
+    { limit: 100, after: null, consistent: false },
+    { limit: 100, after: pages[0].next, consistent: false },
+    { limit: 100, after: pages[1].next, consistent: false },
+  ]);
+  for (const bad of ['x', '../notes', 'A'.repeat(25), '0'.repeat(26)]) {
+    assert.equal((await t.call('GET', `/api/export?after=${encodeURIComponent(bad)}`)).statusCode, 400, bad);
+  }
 });
 
 test('an invite gives the team code only to someone signed in', async () => {
@@ -339,11 +505,20 @@ test('search arrives in v2: the session says which features this version has', a
 test('a busy table answers 503 with Retry-After; any other failure says nothing about the server', async () => {
   const busy = Object.assign(new Error('Throughput exceeds the maximum for the table'), { name: 'ThrottlingException' });
   const broken = Object.assign(new Error('arn:aws:dynamodb:us-east-2:123456789012:table/shared-notes-notes is not authorized'), { name: 'AccessDeniedException' });
-  for (const [err, status] of [[busy, 503], [broken, 500]]) {
-    const store = { ...memoryStore(), list: async () => { throw err; } };
+  // An add or delete is one transaction: refused as a whole when one part was throttled or raced another change.
+  const cancelled = (codes) => Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) });
+  const cases = [
+    [busy, 503, 'GET', '/api/notes'],
+    [broken, 500, 'GET', '/api/notes'],
+    [cancelled(['None', 'ThrottlingError']), 503, 'POST', '/api/notes'],
+    [cancelled(['TransactionConflict', 'None']), 503, 'POST', '/api/notes'],
+    [cancelled(['ValidationError', 'None']), 500, 'POST', '/api/notes'],
+  ];
+  for (const [err, status, method, path] of cases) {
+    const store = { ...memoryStore(), list: async () => { throw err; }, create: async () => { throw err; } };
     const t = setup({ store });
     await t.signIn();
-    const res = await t.call('GET', '/api/notes');
+    const res = await t.call(method, path, method === 'POST' ? { body: { text: 'x' } } : {});
     assert.equal(res.statusCode, status);
     assert.ok(!res.body.includes('arn:aws'), 'no AWS detail reaches the page');
     if (status === 503) {
@@ -351,7 +526,7 @@ test('a busy table answers 503 with Retry-After; any other failure says nothing 
       assert.equal(res.data.error, 'The notes are busy. Try again in a moment.');
     } else {
       assert.match(res.data.error, /^Something went wrong on the server/);
-      assert.equal(t.logs.at(-1).error, 'AccessDeniedException', 'the log keeps the detail for the AWS admin');
+      assert.equal(t.logs.at(-1).error, err.name, 'the log keeps the detail for the AWS admin');
     }
   }
 });
@@ -390,12 +565,25 @@ test('unknown paths are 404 and wrong methods are 405 with Allow', async () => {
   assert.deepEqual((await t.call('GET', '/api/health')).data, { ok: true, version: 'v2' });
 });
 
+test('the page is always sent compressed, at most a third of its size, whatever the request asks for', async () => {
+  const t = setup();
+  for (const headers of [{}, { 'accept-encoding': 'identity' }, { 'accept-encoding': 'gzip, deflate, br' }]) {
+    const res = await t.call('GET', '/', { headers });
+    assert.equal(res.headers['Content-Encoding'], 'gzip');
+    assert.equal(res.isBase64Encoded, true);
+    const sent = Buffer.from(res.body, 'base64');
+    const html = gunzipSync(sent);
+    assert.match(html.toString('utf8'), /^<!doctype html>/i);
+    assert.ok(sent.length * 3 < html.length, `${sent.length} of ${html.length} bytes`);
+  }
+});
+
 test('the page inlines its stylesheet and script, and the content policy allows exactly those two', async () => {
   const t = setup();
   const res = await t.call('GET', '/');
   assert.equal(res.statusCode, 200);
   assert.equal(res.headers['Content-Type'], 'text/html; charset=utf-8');
-  const html = res.body;
+  const html = gunzipSync(Buffer.from(res.body, 'base64')).toString('utf8');
   assert.ok(!/<link\b[^>]*stylesheet/i.test(html) && !/<script\b[^>]*\bsrc=/i.test(html), 'nothing loads from elsewhere');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handlers');
   assert.ok(!/\sstyle\s*=/i.test(html), 'no inline style attributes');

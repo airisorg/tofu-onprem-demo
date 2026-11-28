@@ -16,7 +16,7 @@
     {
       "kind": "text",
       "title": "How this works",
-      "body": "Your AWS admin creates one CloudFormation stack, and AWS builds Shared notes from it: a web page, its API and a table for the notes. Tofu test vendor can read the stack's setup status and nothing else. Deleting the stack removes everything, that access included.",
+      "body": "Your AWS admin creates one CloudFormation stack, and AWS builds Shared notes from it: a web page, its API and a table for the notes. Tofu test vendor can read the stack's setup status, its settings and outputs, such as your notes page's address, and nothing else: never your notes or the team code. Deleting the stack removes everything, that access included.",
       "when": ["awaiting-aws-admin"]
     },
     {
@@ -25,7 +25,7 @@
       "body": "You can change these later by updating the stack.",
       "fields": [
         { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
-        { "param": "MaxConcurrentRequests", "label": "Most requests at once", "help": "3 is plenty for a team of about 100. Choose 0 only if AWS refuses the cap, as new AWS accounts do: your account's own limit then applies, and the most it can cost in a new account is $219.98 a month.", "default": "3", "choices": ["3", "0"] }
+        { "param": "MaxConcurrentRequests", "label": "Most requests at once (0 means no cap)", "help": "3 suits a team of about 100. Choose 0 only if AWS refuses the cap: it does in an account allowed 102 or fewer at once, as new accounts are. Your account's own limit is then the cap, and the most it can cost is $845.71 a month at 10 at once, or $6,983.88 at 100.", "default": "3", "choices": ["3", "0"] }
       ]
     },
     {
@@ -57,9 +57,10 @@
     {
       "kind": "updates",
       "title": "Updates",
-      "body": "A new version shows here with its own permission check, and nothing changes until your AWS admin applies it. Your team keeps using the current version during the update. If the update fails, AWS puts the current version back.",
+      "body": "Nothing changes until you apply a new version. In AWS, choose Update, then Replace existing template, and paste the new template's address. If the update fails, AWS puts the current version back.",
       "items": [
-        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "console", "label": "Update the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "value", "label": "New template's address", "value": "{{offer_template_url}}" },
         { "kind": "command", "label": "Apply the new version with the AWS CLI", "run": "aws cloudformation update-stack --region {{region}} --stack-name {{stack_name}} --template-url '{{offer_template_url}}' --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=TeamName,UsePreviousValue=true ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ParameterKey=TofuStatusExternalId,UsePreviousValue=true" }
       ]
     },
@@ -73,21 +74,22 @@
       "title": "Remove it",
       "body": "First export your notes: Export in the notes page saves them all as one file. Then delete the stack. AWS removes everything it made, your notes included, and keeps one backup of the table in your account for 35 days before deleting it too. Tofu test vendor's read access goes last.",
       "items": [
-        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "console", "label": "Delete the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
         { "kind": "command", "label": "Delete it with the AWS CLI", "run": "aws cloudformation delete-stack --region {{region}} --stack-name {{stack_name}}" }
       ]
     },
     {
       "kind": "cost",
       "title": "Your AWS cost",
-      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.45 a month. Limits on requests and on the table cap the rest.",
+      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.55 a month. Limits on requests, on the table and on the number of notes cap the rest.",
       "lines": [
         { "label": "Team code (Secrets Manager)", "usd_per_month": 0.41, "note": "$0.40 a month for the secret, plus $0.05 per 10,000 reads of it." },
         { "label": "Notes page and API (Lambda)", "usd_per_month": 0.01, "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month." },
         { "label": "Notes table (DynamoDB)", "usd_per_month": 0.02, "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups." },
-        { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." }
+        { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." },
+        { "label": "Data sent to your team (data transfer)", "usd_per_month": 0.1, "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free." }
       ],
-      "ceiling": { "label": "Most it can cost: every part used non-stop at its limit all month (3 requests at once)", "usd_per_month": 82.01 },
+      "ceiling": { "label": "Most it can cost: every part busy at its limit all month, with the table full at 5,000 notes (3 requests at once)", "usd_per_month": 339.2 },
       "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates."
     }
   ]

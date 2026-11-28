@@ -46,8 +46,8 @@
  {
   "name": "export open without sign-in",
   "file": "app/server.js",
-  "from": "body: markdown({ team, notes, at: now() }),\n      };\n    }, { auth: true }],",
-  "to": "body: markdown({ team, notes, at: now() }),\n      };\n    }],"
+  "from": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }, { auth: true }],",
+  "to": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }],"
  },
  {
   "name": "invite open without sign-in",
@@ -82,8 +82,8 @@
  {
   "name": "a short team code allowed",
   "file": "app/server.js",
-  "from": "if (value.length < MIN_CODE_LENGTH) {",
-  "to": "if (false) {"
+  "from": "    if (code.length < MIN_CODE_LENGTH) {",
+  "to": "    if (false) {"
  },
  {
   "name": "a rotated code never re-read",
@@ -190,7 +190,7 @@
  {
   "name": "notes read eventually consistent",
   "file": "app/server.js",
-  "from": "ConsistentRead: true,",
+  "from": "ConsistentRead: consistent,",
   "to": "ConsistentRead: false,"
  },
  {
@@ -287,14 +287,14 @@
  {
   "name": "a cheaper ceiling than the calculation",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"usd_per_month\": 82.01",
-  "to": "\"usd_per_month\": 8.01"
+  "from": "\"usd_per_month\": 339.2",
+  "to": "\"usd_per_month\": 33.92"
  },
  {
   "name": "a Nuon ceiling that leaves out the installer",
   "file": "tofu/onboarding.nuon.json",
-  "from": "\"usd_per_month\": 146.36",
-  "to": "\"usd_per_month\": 82.41"
+  "from": "\"usd_per_month\": 403.55",
+  "to": "\"usd_per_month\": 339.6"
  },
  {
   "name": "an update that resets a setting",
@@ -306,7 +306,7 @@
   "name": "a real-looking account in the onboarding file",
   "file": "tofu/onboarding.cloudformation.json",
   "from": "\"aws_accounts\": [\"123456789012\"]",
-  "to": "\"aws_accounts\": [\"210987654321\"]"
+  "to": "\"aws_accounts\": [\"444455556666\"]"
  },
  {
   "name": "an onboarding file that names a template the repo does not have",
@@ -343,5 +343,245 @@
   "file": "deploy/cloudformation/release.mjs",
   "from": ".update(JSON.stringify(sorted(JSON.parse(json))))",
   "to": ".update(json)"
+ },
+ {
+  "name": "a team code too short to use is read from Secrets Manager on every sign-in",
+  "file": "app/server.js",
+  "from": "      codeReadAt = now();\n    }\n    if (code.length < MIN_CODE_LENGTH) {",
+  "to": "      codeReadAt = code.length < MIN_CODE_LENGTH ? -Infinity : now();\n    }\n    if (code.length < MIN_CODE_LENGTH) {"
+ },
+ {
+  "name": "wrong codes are never limited",
+  "file": "app/server.js",
+  "from": "      stopIfTooManyWrong(network);\n",
+  "to": ""
+ },
+ {
+  "name": "a wrong code is not counted",
+  "file": "app/server.js",
+  "from": "        wrongCode(network);\n",
+  "to": ""
+ },
+ {
+  "name": "a right code clears the wrong-code count, so a guesser on a colleague's network starts over",
+  "file": "app/server.js",
+  "from": "      return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };",
+  "to": "      wrong.delete(network);\n      return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };"
+ },
+ {
+  "name": "the wrong-code limit counts only the first wrong code",
+  "file": "app/server.js",
+  "from": "if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; return; }",
+  "to": "if (seen && now() - seen.since < WRONG_CODE_MS) { return; }"
+ },
+ {
+  "name": "the wrong-code memory grows without end",
+  "file": "app/server.js",
+  "from": "    while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);\n",
+  "to": ""
+ },
+ {
+  "name": "export reads at full cost",
+  "file": "app/server.js",
+  "from": "store.list(EXPORT_PAGE, { after, consistent: false })",
+  "to": "store.list(EXPORT_PAGE, { after })"
+ },
+ {
+  "name": "export takes any text as where to start",
+  "file": "app/server.js",
+  "from": "if (after !== null && !ID.test(after)) throw",
+  "to": "if (false) throw"
+ },
+ {
+  "name": "export repeats its heading on every page",
+  "file": "app/server.js",
+  "from": "markdown: `${after === null ? exportHeading({ team, at: now() }) : ''}",
+  "to": "markdown: `${exportHeading({ team, at: now() })}"
+ },
+ {
+  "name": "DynamoDB export starts at the top whatever page was asked for",
+  "file": "app/server.js",
+  "from": "let start = after ? key(after) : undefined;",
+  "to": "let start = undefined;"
+ },
+ {
+  "name": "the page saves only the first page of an export",
+  "file": "app/page/notes.js",
+  "from": "      } while (after);",
+  "to": "      } while (false);"
+ },
+ {
+  "name": "the page retries an answer that asks for a long wait",
+  "file": "app/page/notes.js",
+  "from": "&& wait <= 2 && attempt < tries - 1",
+  "to": "&& attempt < tries - 1"
+ },
+ {
+  "name": "the page leaves the Export button off after an export",
+  "file": "app/page/notes.js",
+  "from": "    } finally {\n      button.disabled = false;\n      button.textContent = 'Export';",
+  "to": "    } finally {\n      button.textContent = 'Export';"
+ },
+ {
+  "name": "the no-cap choice says nothing of an account allowed 100 at once",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": ", or $6,983.88 at 100.",
+  "to": "."
+ },
+ {
+  "name": "every address of one IPv6 network counted on its own",
+  "file": "app/server.js",
+  "from": "  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;",
+  "to": "  return ip;"
+ },
+ {
+  "name": "an IPv6 network written two ways counted twice",
+  "file": "app/server.js",
+  "from": ".map((g) => g.replace(/^0+(?=.)/, ''))",
+  "to": ""
+ },
+ {
+  "name": "no limit on wrong codes from every network together",
+  "file": "app/server.js",
+  "from": "held(everyone, ALL_WRONG_CODES) ? everyone : null",
+  "to": "null"
+ },
+ {
+  "name": "the all-networks count never starts over",
+  "file": "app/server.js",
+  "from": "    if (now() - everyone.since >= WRONG_CODE_MS) Object.assign(everyone, { count: 0, since: now() });\n",
+  "to": "    if (everyone.since === -Infinity) everyone.since = now();\n"
+ },
+ {
+  "name": "the wrong-code memory forgets the newest network first",
+  "file": "app/server.js",
+  "from": "wrong.delete(wrong.keys().next().value)",
+  "to": "wrong.delete([...wrong.keys()].at(-1))"
+ },
+ {
+  "name": "a 12-character team code is taken",
+  "file": "app/server.js",
+  "from": "const MIN_CODE_LENGTH = 20;",
+  "to": "const MIN_CODE_LENGTH = 12;"
+ },
+ {
+  "name": "a team may keep any number of notes",
+  "file": "app/server.js",
+  "from": "store.create(note, { max: MAX_NOTES })",
+  "to": "store.create(note, { max: Infinity })"
+ },
+ {
+  "name": "the table counts notes outside the transaction that adds them",
+  "file": "app/server.js",
+  "from": "            count(1, { expression: 'attribute_not_exists(#n) OR #n < :max', values: { ':max': { N: String(max) } } }),\n",
+  "to": ""
+ },
+ {
+  "name": "a delete leaves the note count as it was",
+  "file": "app/server.js",
+  "from": "            count(-1),\n",
+  "to": ""
+ },
+ {
+  "name": "a throttled or raced add reads as \"the team is full\"",
+  "file": "app/server.js",
+  "from": "if (refused(err)[1] === 'ConditionalCheckFailed') return false;",
+  "to": "if (refused(err).length) return false;"
+ },
+ {
+  "name": "a throttled or raced delete reads as \"already gone\"",
+  "file": "app/server.js",
+  "from": "if (refused(err)[0] === 'ConditionalCheckFailed') return false;",
+  "to": "if (refused(err).length) return false;"
+ },
+ {
+  "name": "a full team gets a server error instead of what to do",
+  "file": "app/server.js",
+  "from": "if (!added) throw new Refusal(409,",
+  "to": "if (!added) throw new Error("
+ },
+ {
+  "name": "the notes list sends every note at once",
+  "file": "app/server.js",
+  "from": "store.list(PAGE_SIZE, { after, consistent: false })",
+  "to": "store.list(MAX_NOTES, { after, consistent: false })"
+ },
+ {
+  "name": "the notes list reads at full cost",
+  "file": "app/server.js",
+  "from": "store.list(PAGE_SIZE, { after, consistent: false })",
+  "to": "store.list(PAGE_SIZE, { after })"
+ },
+ {
+  "name": "the notes list never says where the next page starts",
+  "file": "app/server.js",
+  "from": "return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });",
+  "to": "return json(200, { notes: notes.map(shown), next: null });"
+ },
+ {
+  "name": "the page sent uncompressed in size",
+  "file": "app/server.js",
+  "from": "zlib.gzipSync(body, { level: 9 })",
+  "to": "zlib.gzipSync(body, { level: 0 })"
+ },
+ {
+  "name": "half an emoji kept, which JSON sends as six bytes",
+  "file": "app/server.js",
+  "from": "const clean = (text) => text.toWellFormed()",
+  "to": "const clean = (text) => text"
+ },
+ {
+  "name": "the cost estimate leaves out DynamoDB's own bytes for each note",
+  "file": "deploy/cost.mjs",
+  "from": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 200;",
+  "to": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 100;"
+ },
+ {
+  "name": "the cost estimate leaves out the data sent to the internet",
+  "file": "deploy/cost.mjs",
+  "from": "    dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),\n",
+  "to": ""
+ },
+ {
+  "name": "the cost estimate leaves out the full table",
+  "file": "deploy/cost.mjs",
+  "from": "const filledGb = limits.MAX_NOTES * ITEM_BYTES / GB;",
+  "to": "const filledGb = 0;"
+ },
+ {
+  "name": "the page reads only its first page of notes",
+  "file": "app/page/notes.js",
+  "from": "} while (next && notes.length < MAX_SHOWN);",
+  "to": "} while (false);"
+ },
+ {
+  "name": "the page reads every note there is",
+  "file": "app/page/notes.js",
+  "from": "const MAX_SHOWN = 500;",
+  "to": "const MAX_SHOWN = Infinity;"
+ },
+ {
+  "name": "the 30-second refresh reads every page again",
+  "file": "app/page/notes.js",
+  "from": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();",
+  "to": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });"
+ },
+ {
+  "name": "AWS's own busy answer reads as \"something went wrong\"",
+  "file": "app/page/notes.js",
+  "from": "(busy ? BUSY : 'Something went wrong. Try again.')",
+  "to": "'Something went wrong. Try again.'"
+ },
+ {
+  "name": "the page looks again every 5 seconds forever when the notes are out of reach",
+  "file": "app/page/notes.js",
+  "from": "Math.min(waitMs * 2, 60_000)",
+  "to": "waitMs"
+ },
+ {
+  "name": "the page asks for the code when the notes are only busy",
+  "file": "app/page/notes.js",
+  "from": "if (err.status === 401) return showSignIn();",
+  "to": "return showSignIn();"
  }
 ]

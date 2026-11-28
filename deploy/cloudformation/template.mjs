@@ -90,7 +90,7 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         Type: 'String',
         AllowedPattern: '^[A-Za-z0-9_+=,.@:/-]{16,128}$',
         ConstraintDescription: 'Keep the value your setup link filled in.',
-        Description: "Filled in by your setup link. It lets Tofu test vendor read this stack's setup status, and nothing else. Leave it as it is.",
+        Description: "Filled in by your setup link. It lets Tofu test vendor read this stack's setup status, settings and outputs, such as the notes page's address, but never your notes or team code. Leave it as it is.",
       },
     },
 
@@ -200,8 +200,8 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         Properties: { FunctionName: ref('AppFunction'), Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true },
       },
 
-      // The vendor's only way in: read this stack's setup status, nothing else. Its trust lets in one role of the
-      // vendor's, by its ARN (aws:PrincipalArn), with the external id from the customer's setup link, and deleting the
+      // The vendor's only way in: read this stack's status, settings, outputs and list of parts; never the table, the
+      // secret or the logs. Its trust lets in one role of the vendor's, by its ARN (aws:PrincipalArn), with the external id from the customer's setup link, and deleting the
       // stack deletes the role. The principal is the vendor's account, not the role itself: IAM keeps a role named as a
       // principal by its internal id, so a job role the vendor deletes and makes again (same name, new id) would no
       // longer get in. The condition still lets in no other role or user of that account. A release names the vendor's
@@ -210,7 +210,7 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         Type: 'AWS::IAM::Role',
         Properties: {
           RoleName: sub('${AWS::StackName}-tofu-status-reader'),
-          Description: "Lets Tofu test vendor read this stack's setup status, and nothing else",
+          Description: "Lets Tofu test vendor read this stack's status, settings, outputs and list of parts, and nothing else",
           MaxSessionDuration: 3600,
           AssumeRolePolicyDocument: policy({
             Effect: 'Allow',

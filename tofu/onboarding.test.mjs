@@ -11,7 +11,7 @@ const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const cfn = JSON.parse(read('./onboarding.cloudformation.json'));
 const nuon = JSON.parse(read('./onboarding.nuon.json'));
 const step = (file, kind) => file.steps.find((s) => s.kind === kind);
-const usd = (n) => `$${n.toFixed(2)}`;
+const usd = (n) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const sum = (lines) => Math.round(lines.reduce((a, l) => a + l.usd_per_month, 0) * 100) / 100;
 
 test('each setting is a template parameter, with the same default and only values the template accepts', () => {
@@ -48,13 +48,16 @@ test('the CloudFormation costs are the calculated ones, and the most it can cost
   assert.deepEqual(cost.lines.map((l) => l.usd_per_month), typical.map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`), 'the body gives the typical total');
   assert.ok(cost.lines[1].note.includes(typical[1].requests.toLocaleString('en-US')), 'the Lambda line names the requests it assumes');
-  // The offered caps are 3 and 0 (no cap of the stack's own). The ceiling is for 3; the help gives 0's in a new
-  // account, which AWS lets run 10 at once.
+  // The offered caps are 3 and 0 (no cap of the stack's own). The ceiling is for 3. AWS keeps 100 of an account's
+  // limit unreserved, so it refuses a cap of 3 in an account allowed 102 or fewer: the help gives 0's cost at 10 at
+  // once (a new account) and at 100.
   const offered = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.deepEqual(offered.choices, [String(DEFAULT_CONCURRENCY), '0']);
   assert.equal(cost.ceiling.usd_per_month, mostPerMonth(DEFAULT_CONCURRENCY).total);
   assert.ok(cost.ceiling.label.includes(`(${DEFAULT_CONCURRENCY} requests at once)`));
-  assert.ok(offered.help.includes(`${usd(mostPerMonth(10).total)} a month`), 'the no-cap choice says what a new account can cost');
+  assert.ok(offered.help.includes(`${usd(mostPerMonth(10).total)} a month at 10 at once`), 'the no-cap choice says what a new account can cost');
+  assert.ok(offered.help.includes(`${usd(mostPerMonth(100).total)} at 100`), 'and what an account allowed 100 at once can cost');
+  assert.ok(offered.help.includes('allowed 102 or fewer at once'), 'and when AWS refuses the cap');
   assert.ok(cost.source.includes(PRICES.region) && cost.source.includes(PRICES.read));
 });
 

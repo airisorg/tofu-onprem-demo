@@ -75,7 +75,7 @@
       {
         "Name": "team_code",
         "DisplayName": "Team code",
-        "Description": "The code your team types to open the notes page. It is kept in your AWS account's Secrets Manager, where the app and Nuon's installer in your account read it.",
+        "Description": "The code your team types to open the notes page (at least 20 characters). It is kept in your AWS account's Secrets Manager, where the app and Nuon's installer in your account read it.",
         "Required": true
       }
     ]

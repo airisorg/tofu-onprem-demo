@@ -11,18 +11,24 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const PAGE = null; // bundle.mjs inlines page/ here; from source, readPage() reads the files
 
 const SESSION_DAYS = 30;
 const CODE_CACHE_MS = 5 * 60_000; // how long one function instance keeps the team code before reading it again
 const REREAD_MS = 30_000; // a code that fails may have been rotated: read it again, at most this often
-const MIN_CODE_LENGTH = 12;
+const MIN_CODE_LENGTH = 20;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT = 4000; // characters in one note
 const MAX_AUTHOR = 60;
-const PAGE_SIZE = 500; // notes the page shows; export has them all
-const EXPORT_LIMIT = 10_000;
+const MAX_NOTES = 5000; // notes a team can keep, so the table's size, and its bill, has a ceiling
+const PAGE_SIZE = 50; // notes in one list answer: 50 of the longest notes are well under Lambda's 6 MB answer limit
+const EXPORT_PAGE = 100; // notes in one export request: the page asks for pages until it has them all
+const WRONG_CODES = 20; // wrong codes one network may send to one function instance in WRONG_CODE_MS
+const ALL_WRONG_CODES = 200; // wrong codes from every network together, per function instance, in WRONG_CODE_MS
+const WRONG_CODE_MS = 10 * 60_000;
+const MAX_ADDRESSES = 10_000; // networks one instance remembers wrong codes for
 const ID = /^[0-9a-z]{25}$/;
 
 // AWS Region codes, as the console names them.
@@ -67,17 +73,17 @@ function createApp({
   const page = renderPage(PAGE ?? readPage());
   const cookieName = local ? 'notes_session' : '__Host-notes_session';
 
-  // The team code, read from Secrets Manager and kept for a few minutes.
+  // The team code, read from Secrets Manager and kept for a few minutes, a code too short to use included: refusing
+  // every sign-in must not cost a Secrets Manager read each time.
   let code = null;
   let codeReadAt = -Infinity;
   async function teamCode(trace, { fresh = false } = {}) {
     if (fresh || code === null || now() - codeReadAt >= CODE_CACHE_MS) {
-      const value = String(await timed(trace, 'secret', readTeamCode)).trim();
-      if (value.length < MIN_CODE_LENGTH) {
-        throw new Refusal(500, `The team code in Secrets Manager is shorter than ${MIN_CODE_LENGTH} characters. Ask your AWS admin to set a longer one.`);
-      }
-      code = value;
+      code = String(await timed(trace, 'secret', readTeamCode)).trim();
       codeReadAt = now();
+    }
+    if (code.length < MIN_CODE_LENGTH) {
+      throw new Refusal(500, `The team code in Secrets Manager is shorter than ${MIN_CODE_LENGTH} characters. Ask your AWS admin to set a longer one.`);
     }
     return code;
   }
@@ -98,6 +104,35 @@ function createApp({
   }
   const clearCookie = () => `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
 
+  // Wrong codes, counted for each network (networkOf) and for every network together. A typed code (Nuon's setup stack
+  // takes one) could be guessed. A network that sent WRONG_CODES within WRONG_CODE_MS waits out the rest of that time;
+  // once ALL_WRONG_CODES have come from anywhere, every sign-in to this function instance waits, so a guesser gains
+  // nothing by changing addresses. People already signed in are not affected. A right code clears no count: it may come
+  // from a colleague on the guesser's network. Each function instance counts its own.
+  const wrong = new Map(); // each network's count, the oldest first
+  const everyone = { count: 0, since: -Infinity };
+  const held = (seen, limit) => Boolean(seen) && now() - seen.since < WRONG_CODE_MS && seen.count >= limit;
+  function stopIfTooManyWrong(network) {
+    const mine = wrong.get(network);
+    const seen = held(mine, WRONG_CODES) ? mine : held(everyone, ALL_WRONG_CODES) ? everyone : null;
+    if (!seen) return;
+    const leftMs = seen.since + WRONG_CODE_MS - now();
+    const minutes = Math.ceil(leftMs / 60_000);
+    const what = seen === mine ? 'Too many wrong codes from your network.' : 'Too many wrong codes were sent to this page.';
+    throw new Refusal(429, `${what} Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
+      'Retry-After': String(Math.ceil(leftMs / 1000)),
+    });
+  }
+  function wrongCode(network) {
+    if (now() - everyone.since >= WRONG_CODE_MS) Object.assign(everyone, { count: 0, since: now() });
+    everyone.count += 1;
+    const seen = wrong.get(network);
+    if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; return; }
+    wrong.delete(network); // a new count goes to the back, so the oldest are first
+    while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);
+    wrong.set(network, { count: 1, since: now() });
+  }
+
   async function signedIn(request) {
     const value = cookieOf(request.event, cookieName);
     const m = /^([0-9a-z]{1,10})\.([A-Za-z0-9_-]{43})$/.exec(value ?? '');
@@ -110,27 +145,39 @@ function createApp({
   // ---- Routes ---------------------------------------------------------------------------------------------------
 
   const routes = [
-    ['GET', /^\/$/, 'page', () => ({ status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }, body: page.html })],
+    ['GET', /^\/$/, 'page', () => ({ status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Encoding': 'gzip' }, body: page.gzip, base64: true })],
     ['GET', /^\/api\/health$/, 'health', () => json(200, { ok: true, version })],
 
     ['POST', /^\/api\/session$/, 'sign-in', async (r) => {
       const { code: given } = fields(r.body, { code: 'string' });
+      const network = networkOf(r.event?.requestContext?.http?.sourceIp ?? 'unknown');
+      stopIfTooManyWrong(network);
       const ok = typeof given === 'string' && given.length <= 200 && await withCode(r.trace, (c) => same(given.trim(), c));
-      if (!ok) throw new Refusal(401, "That code doesn't match. Check it in Secrets Manager, or ask for a new invite link.");
+      if (!ok) {
+        wrongCode(network);
+        throw new Refusal(401, "That code doesn't match. Check it in Secrets Manager, or ask for a new invite link.");
+      }
       return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };
     }],
+    // Signing out ends this browser's session. A copy of the cookie elsewhere lasts until it expires or the team code
+    // is changed, which signs everyone out.
     ['DELETE', /^\/api\/session$/, 'sign-out', () => ({ status: 204, cookies: [clearCookie()] })],
     ['GET', /^\/api\/session$/, 'session', () => json(200, { team, version, features }), { auth: true }],
 
+    // The notes come in pages, newest first, the page asking for the next with `after`, as export does. Each is read at
+    // half the cost (eventually consistent): the page shows a note it adds or changes from that request's own answer,
+    // so it never waits for a read to catch up.
     ['GET', /^\/api\/notes$/, 'list', async (r) => {
-      const { notes, more } = await timed(r.trace, 'dynamodb', () => store.list(PAGE_SIZE));
-      return json(200, { notes: notes.map(shown), more });
+      const after = afterOf(r);
+      const { notes, more } = await timed(r.trace, 'dynamodb', () => store.list(PAGE_SIZE, { after, consistent: false }));
+      return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });
     }, { auth: true }],
     ['POST', /^\/api\/notes$/, 'add', async (r) => {
       const input = fields(r.body, { text: 'string', author: 'string' });
       const at = now();
       const note = { id: newId(at), text: noteText(input.text), author: authorName(input.author), pinned: false, created: at, updated: at };
-      await timed(r.trace, 'dynamodb', () => store.create(note));
+      const added = await timed(r.trace, 'dynamodb', () => store.create(note, { max: MAX_NOTES }));
+      if (!added) throw new Refusal(409, `Your team has ${MAX_NOTES.toLocaleString('en-US')} notes, the most it can keep. Delete some to add more.`);
       return json(201, { note: shown(note) });
     }, { auth: true }],
     ['PATCH', /^\/api\/notes\/([0-9a-z]+)$/, 'change', async (r, id) => {
@@ -149,14 +196,16 @@ function createApp({
       return { status: 204 };
     }, { auth: true }],
 
+    // Export comes in pages of Markdown, newest first, which the page joins into one file: one request never reads
+    // more than the table's read cap allows in its 10 seconds, however many notes there are.
     ['GET', /^\/api\/export$/, 'export', async (r) => {
-      const { notes } = await timed(r.trace, 'dynamodb', () => store.list(EXPORT_LIMIT));
-      const day = new Date(now()).toISOString().slice(0, 10);
-      return {
-        status: 200,
-        headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `attachment; filename="shared-notes-${day}.md"` },
-        body: markdown({ team, notes, at: now() }),
-      };
+      const after = afterOf(r);
+      const { notes, more } = await timed(r.trace, 'dynamodb', () => store.list(EXPORT_PAGE, { after, consistent: false }));
+      return json(200, {
+        markdown: `${after === null ? exportHeading({ team, at: now() }) : ''}${notes.map(exportNote).join('')}`,
+        count: notes.length,
+        next: more && notes.length ? notes[notes.length - 1].id : null,
+      });
     }, { auth: true }],
     // Anyone signed in may invite: they entered the code, or opened a link that holds it.
     ['GET', /^\/api\/invite$/, 'invite', async (r) => json(200, { code: await teamCode(r.trace) }), { auth: true }],
@@ -224,16 +273,39 @@ function createApp({
       },
       ...(out.cookies ? { cookies: out.cookies } : {}),
       body: out.body ?? '',
+      ...(out.base64 ? { isBase64Encoded: true } : {}),
     };
   }
 
-  return { handle };
+  // networksRemembered is for tests: how many networks the wrong-code memory holds.
+  return { handle, networksRemembered: () => wrong.size };
 }
 
 // ---- Requests ---------------------------------------------------------------------------------------------------
 
 function json(status, value) {
   return { status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) };
+}
+
+/** The `after` a list or export page starts past: a note id, or null for the first page. */
+function afterOf(request) {
+  const after = new URLSearchParams(request.event?.rawQueryString ?? '').get('after');
+  if (after !== null && !ID.test(after)) throw new Refusal(400, 'after must be a note id.');
+  return after;
+}
+
+/**
+ * The network a sign-in came from: an IPv4 address, or the first 64 bits of an IPv6 address, which is what one home or
+ * office is given. Counting single IPv6 addresses would let one network send codes from billions of them.
+ */
+function networkOf(ip) {
+  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (v4 || !ip.includes(':')) return v4 ? v4[1] : ip;
+  const [head, tail] = ip.toLowerCase().split('%')[0].split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
 function cookieOf(event, name) {
@@ -248,6 +320,8 @@ function cookieOf(event, name) {
 /**
  * Changes come only from this page. The cookie is SameSite=Strict, and a browser also says where a request came from:
  * Sec-Fetch-Site from every current browser, Origin from nearly all. Either one naming another site is refused.
+ * `Origin: null` is let through: the page's own Referrer-Policy (no-referrer) can make a browser send it on the page's
+ * own writes. From another site, current browsers send Sec-Fetch-Site with it, and SameSite=Strict keeps the cookie back.
  */
 function crossSiteCheck(event) {
   const h = event?.headers ?? {};
@@ -283,8 +357,10 @@ function fields(body, types) {
   return out;
 }
 
-// Line breaks and tabs stay; other control characters go.
-const clean = (text) => text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+// Line breaks and tabs stay; other control characters go, and half of an emoji on its own (which JSON can carry but is
+// not text) becomes the replacement character. So every character is sent back as at most 4 bytes, or 2 for a quote
+// mark, backslash, tab or line break, which deploy/cost.mjs relies on.
+const clean = (text) => text.toWellFormed().replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
 
 function noteText(text) {
   const value = clean(text ?? '').trim();
@@ -310,7 +386,11 @@ function same(a, b) {
   return crypto.timingSafeEqual(digest(a), digest(b));
 }
 
-const isThrottle = (err) => ['ProvisionedThroughputExceededException', 'ThrottlingException', 'RequestLimitExceeded', 'TooManyRequestsException'].includes(err?.name);
+// A transaction is also refused when a part was throttled, or when two people add or delete at the same moment (both
+// change the count): the same "try again in a moment".
+const BUSY_PARTS = ['ThrottlingError', 'ProvisionedThroughputExceeded', 'RequestLimitExceeded', 'TransactionConflict'];
+const isThrottle = (err) => ['ProvisionedThroughputExceededException', 'ThrottlingException', 'RequestLimitExceeded', 'TooManyRequestsException'].includes(err?.name)
+  || (err?.name === 'TransactionCanceledException' && (err.CancellationReasons ?? []).some((r) => BUSY_PARTS.includes(r?.Code)));
 
 async function timed(trace, part, fn) {
   const started = performance.now();
@@ -337,19 +417,13 @@ function where(env, context, local, version) {
   };
 }
 
-function markdown({ team, notes, at }) {
-  const when = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-  const ordered = [...notes.filter((n) => n.pinned), ...notes.filter((n) => !n.pinned)];
-  const parts = [
-    `# ${team}: shared notes`,
-    '',
-    `Exported ${when(at)}. ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}, pinned first, then newest first.`,
-  ];
-  for (const n of ordered) {
-    const by = [n.author || 'No name', when(n.created), n.updated !== n.created ? `edited ${when(n.updated)}` : '', n.pinned ? 'pinned' : ''].filter(Boolean);
-    parts.push('', '---', '', `**${by.join(' · ')}**`, '', n.text);
-  }
-  return `${parts.join('\n')}\n`;
+const utc = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+/** The export file's first lines. */
+const exportHeading = ({ team, at }) => `# ${team}: shared notes\n\nExported ${utc(at)}, newest first.\n`;
+/** One note in the export file. */
+function exportNote(n) {
+  const by = [n.author || 'No name', utc(n.created), n.updated !== n.created ? `edited ${utc(n.updated)}` : '', n.pinned ? 'pinned' : ''].filter(Boolean);
+  return `\n---\n\n**${by.join(' · ')}**\n\n${n.text}\n`;
 }
 
 // ---- The page ---------------------------------------------------------------------------------------------------
@@ -364,7 +438,9 @@ const SCRIPT_TAG = '<script src="notes.js" defer></script>';
 
 /**
  * page/index.html links its stylesheet and script, so the files open in a browser as they are. Served, both are
- * inlined: one request loads the page, and the content policy allows exactly these two by their hashes.
+ * inlined: one request loads the page, and the content policy allows exactly these two by their hashes. The page is
+ * always sent compressed, a third of its size, whatever the request asks for: anyone can ask for it, and the
+ * customer's AWS bill pays for every byte sent to the internet. Every browser reads gzip.
  */
 function renderPage({ html, css, js }) {
   if (!html.includes(STYLE_TAG) || !html.includes(SCRIPT_TAG)) throw new Error('page/index.html must link notes.css and notes.js exactly once');
@@ -372,6 +448,7 @@ function renderPage({ html, css, js }) {
   const body = html.replace(STYLE_TAG, () => `<style>${css}</style>`).replace(SCRIPT_TAG, () => `<script>${js}</script>`);
   return {
     html: body,
+    gzip: zlib.gzipSync(body, { level: 9 }).toString('base64'),
     headers: {
       'Content-Security-Policy': [
         "default-src 'none'",
@@ -415,7 +492,8 @@ function secretReader({ arn, region, load = () => require('@aws-sdk/client-secre
 
 /**
  * The notes in one DynamoDB table. Every note sits under the same partition key, sorted by id (oldest first), so one
- * query reads them newest first. A team's notes fit easily: a partition holds 10 GB.
+ * query reads them newest first. A team's notes fit easily: a partition holds 10 GB. One more item, under its own
+ * partition key, counts the notes: each add and delete changes it in the same transaction as the note.
  */
 function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dynamodb') }) {
   let sdk = null;
@@ -436,12 +514,26 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
     updated: Number(item.updated?.N ?? 0),
   });
   const gone = (err) => err?.name === 'ConditionalCheckFailedException';
+  const COUNT = { pk: { S: 'count' }, sk: { S: 'notes' } };
+  const count = (by, condition) => ({
+    Update: {
+      TableName: table,
+      Key: COUNT,
+      UpdateExpression: 'ADD #n :by',
+      ExpressionAttributeNames: { '#n': 'n' },
+      ExpressionAttributeValues: { ':by': { N: String(by) }, ...condition?.values },
+      ...(condition ? { ConditionExpression: condition.expression } : {}),
+    },
+  });
+  /** Which part of a cancelled transaction refused: the code of each, in order ('None' for a part that did not). */
+  const refused = (err) => (err?.name === 'TransactionCanceledException' ? (err.CancellationReasons ?? []).map((r) => r?.Code) : []);
 
   return {
-    async list(limit) {
+    // Newest first, from just after the note `after` when given. Export reads eventually consistent, at half the cost.
+    async list(limit, { after = null, consistent = true } = {}) {
       const { db, client: c } = client();
       const notes = [];
-      let start;
+      let start = after ? key(after) : undefined;
       do {
         const out = await c.send(new db.QueryCommand({
           TableName: table,
@@ -449,7 +541,7 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
           ExpressionAttributeNames: { '#pk': 'pk' },
           ExpressionAttributeValues: { ':pk': { S: 'notes' } },
           ScanIndexForward: false,
-          ConsistentRead: true,
+          ConsistentRead: consistent,
           Limit: Math.min(limit - notes.length, 1000),
           ExclusiveStartKey: start,
         }));
@@ -458,20 +550,34 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
       } while (start && notes.length < limit);
       return { notes, more: Boolean(start) };
     },
-    async create(note) {
+    // The note only if its id is new, and the count only while it is under `max`. False when the team has `max` notes.
+    async create(note, { max }) {
       const { db, client: c } = client();
-      await c.send(new db.PutItemCommand({
-        TableName: table,
-        Item: {
-          ...key(note.id),
-          text: { S: note.text },
-          author: { S: note.author },
-          pinned: { BOOL: note.pinned },
-          created: { N: String(note.created) },
-          updated: { N: String(note.updated) },
-        },
-        ConditionExpression: 'attribute_not_exists(sk)',
-      }));
+      try {
+        await c.send(new db.TransactWriteItemsCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: table,
+                Item: {
+                  ...key(note.id),
+                  text: { S: note.text },
+                  author: { S: note.author },
+                  pinned: { BOOL: note.pinned },
+                  created: { N: String(note.created) },
+                  updated: { N: String(note.updated) },
+                },
+                ConditionExpression: 'attribute_not_exists(sk)',
+              },
+            },
+            count(1, { expression: 'attribute_not_exists(#n) OR #n < :max', values: { ':max': { N: String(max) } } }),
+          ],
+        }));
+        return true;
+      } catch (err) {
+        if (refused(err)[1] === 'ConditionalCheckFailed') return false;
+        throw err;
+      }
     },
     async update(id, changes, at) {
       const { db, client: c } = client();
@@ -508,10 +614,15 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
     async remove(id) {
       const { db, client: c } = client();
       try {
-        await c.send(new db.DeleteItemCommand({ TableName: table, Key: key(id), ConditionExpression: 'attribute_exists(sk)' }));
+        await c.send(new db.TransactWriteItemsCommand({
+          TransactItems: [
+            { Delete: { TableName: table, Key: key(id), ConditionExpression: 'attribute_exists(sk)' } },
+            count(-1),
+          ],
+        }));
         return true;
       } catch (err) {
-        if (gone(err)) return false;
+        if (refused(err)[0] === 'ConditionalCheckFailed') return false;
         throw err;
       }
     },
@@ -525,4 +636,5 @@ exports.handler = (event, context) => (app ??= createApp()).handle(event, contex
 exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
 exports.secretReader = secretReader;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, PAGE_SIZE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH };
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, ALL_WRONG_CODES, WRONG_CODE_MS, MAX_ADDRESSES };
+exports.networkOf = networkOf;
