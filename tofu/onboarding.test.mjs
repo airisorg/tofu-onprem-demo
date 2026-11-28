@@ -48,16 +48,19 @@ test('the CloudFormation costs are the calculated ones, and the most it can cost
   assert.deepEqual(cost.lines.map((l) => l.usd_per_month), typical.map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`), 'the body gives the typical total');
   assert.ok(cost.lines[1].note.includes(typical[1].requests.toLocaleString('en-US')), 'the Lambda line names the requests it assumes');
-  // The offered caps are 3 and 0 (no cap of the stack's own). The ceiling is for 3. AWS keeps 100 of an account's
-  // limit unreserved, so it refuses a cap of 3 in an account allowed 102 or fewer: the help gives 0's cost at 10 at
-  // once (a new account) and at 100.
+  // The offered caps are 3 and 0 (no cap of the stack's own). AWS keeps 100 of an account's limit unreserved, so it
+  // refuses a cap of 3 in an account allowed 102 or fewer at once, as a new account is (10 at once). With 0 the
+  // account's own limit is the cap, and AWS raises it as the account is used, to 1,000 by default: each has a ceiling.
   const offered = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.deepEqual(offered.choices, [String(DEFAULT_CONCURRENCY), '0']);
-  assert.equal(cost.ceiling.usd_per_month, mostPerMonth(DEFAULT_CONCURRENCY).total);
-  assert.ok(cost.ceiling.label.includes(`(${DEFAULT_CONCURRENCY} requests at once)`));
-  assert.ok(offered.help.includes(`${usd(mostPerMonth(10).total)} a month at 10 at once`), 'the no-cap choice says what a new account can cost');
-  assert.ok(offered.help.includes(`${usd(mostPerMonth(100).total)} at 100`), 'and what an account allowed 100 at once can cost');
-  assert.ok(offered.help.includes('allowed 102 or fewer at once'), 'and when AWS refuses the cap');
+  assert.deepEqual([cost.ceiling.usd_per_month, cost.ceiling.with], [mostPerMonth(DEFAULT_CONCURRENCY).total, `with ${DEFAULT_CONCURRENCY} requests at once`]);
+  assert.deepEqual(cost.other_ceilings.map((c) => [c.usd_per_month, c.with]), [
+    [mostPerMonth(10).total, 'with no cap in a new account'],
+    [mostPerMonth(1000).total, 'with no cap at 1,000 at once'],
+  ]);
+  assert.ok(offered.help.includes('choose 0 there') && offered.help.includes(`update the stack to ${DEFAULT_CONCURRENCY} once AWS allows it`), 'the help says when to choose 0, and when to leave it');
+  // Tofu's limits for these texts: the page says "Most it can cost: $A with …, or $B with …".
+  for (const c of [cost.ceiling, ...cost.other_ceilings]) assert.ok(c.label.length <= 120 && c.with.length <= 60, c.label);
   assert.ok(cost.source.includes(PRICES.region) && cost.source.includes(PRICES.read));
 });
 
@@ -72,6 +75,15 @@ test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same 
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`));
   const ceiling = mostPerMonth(DEFAULT_CONCURRENCY).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
   assert.equal(cost.ceiling.usd_per_month, Math.round(ceiling * 100) / 100);
+  assert.equal(cost.ceiling.with, `with ${DEFAULT_CONCURRENCY} requests at once`, 'the module fixes the cap at 3');
+});
+
+test('every step but the team list is read by the AWS admin alone, so it speaks to them as "you"', () => {
+  for (const f of [cfn, nuon]) {
+    for (const s of f.steps.filter((x) => x.kind !== 'team')) {
+      for (const text of [s.body, ...(s.fields ?? []).map((x) => x.help)]) assert.ok(!/your AWS admin/i.test(text ?? ''), `${f.engine} ${s.kind}: ${text}`);
+    }
+  }
 });
 
 test('each file names a source that is in this repo, and the brand is the app\'s own accent', () => {

@@ -211,6 +211,16 @@ test('the Terraform module makes the same app as the template, with the same lim
   assert.ok(vars.includes(`var.max_concurrent_requests <= ${MAX_CONCURRENCY} `), 'the module accepts the same most as the template');
 });
 
+test('the module takes only one secret\'s ARN for the team code, never a wildcard that would let the app read every secret', () => {
+  const vars = read('./nuon/terraform/variables.tf');
+  const [, pattern] = /variable "team_code_secret_arn" \{[\s\S]*?regex\("([^"]+)", var\.team_code_secret_arn\)/.exec(vars);
+  const ok = (arn) => new RegExp(pattern).test(arn);
+  assert.ok(ok('arn:aws:secretsmanager:us-east-2:111122223333:secret:shared-notes-team-code-AbCdEf'));
+  for (const arn of ['arn:aws:secretsmanager:us-east-2:111122223333:secret:*', 'arn:aws:secretsmanager:us-east-2:111122223333:secret:shared-*', 'arn:aws:secretsmanager:us-east-2:111122223333:secret:', 'arn:aws:secretsmanager:*:111122223333:secret:x']) {
+    assert.ok(!ok(arn), arn);
+  }
+});
+
 test('Nuon\'s app config gives the module every variable it needs, and nothing it does not declare', () => {
   const vars = read('./nuon/terraform/variables.tf');
   const declared = [...vars.matchAll(/^variable "([a-z_]+)" \{([\s\S]*?)^\}/gm)].map(([, name, body]) => ({ name, required: !/\bdefault\s*=/.test(body) }));

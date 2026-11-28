@@ -92,7 +92,7 @@ export function typicalMonth(p = PRICES, t = TYPICAL) {
  * The most one month can cost with `cap` requests at once: Lambda then allows at most 10 x cap requests a second,
  * each at most one instance's whole time and each sending the most an answer can; the table at its read and write
  * limits all month, holding as many notes as the app keeps (MAX_NOTES), each as long as it can be.
- * Not counted: AWS's own answers to requests over the cap, which never reach the app.
+ * Not counted: AWS's own answers to requests over the cap, which never reach the app, and their TLS handshakes.
  */
 export function mostPerMonth(cap, p = PRICES) {
   const requests = 10 * cap * SECONDS;
@@ -125,7 +125,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(`A typical month (team of ${TYPICAL.people}), prices for ${PRICES.region} read ${PRICES.read}:`);
   for (const l of typical) console.log(`  ${l.part.padEnd(10)} $${l.usd.toFixed(2)}`);
   console.log(`  total      $${cents(typical.reduce((a, l) => a + l.usd, 0)).toFixed(2)}`);
-  for (const cap of [DEFAULT_CONCURRENCY, 10]) {
+  for (const cap of [DEFAULT_CONCURRENCY, 10, 1000]) {
     const most = mostPerMonth(cap);
     console.log(`The most a month can cost with ${cap} requests at once: $${most.total.toFixed(2)}`);
     for (const [k, v] of Object.entries(most.parts)) console.log(`  ${k.padEnd(15)} $${v.toFixed(2)}`);

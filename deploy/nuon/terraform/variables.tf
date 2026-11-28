@@ -43,8 +43,8 @@ variable "team_code_secret_arn" {
   description = "The Secrets Manager secret holding the team code the customer's AWS admin typed into Nuon's setup stack. The module reads nothing from it; the app does, at run time."
 
   validation {
-    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$", var.team_code_secret_arn))
-    error_message = "team_code_secret_arn must be a Secrets Manager secret ARN."
+    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.team_code_secret_arn))
+    error_message = "team_code_secret_arn must be one Secrets Manager secret's ARN, ending in its name: never a wildcard, which would let the app read every secret in the Region."
   }
 }
 

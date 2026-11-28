@@ -213,30 +213,23 @@ test('an IPv6 network is counted as one: its first 64 bits, as one home or offic
   assert.equal((await send('2001:db8:5:7::1', CODE)).statusCode, 204, 'the next /64 is another network');
 });
 
-test('once 200 wrong codes came from anywhere, every sign-in waits; people signed in are not affected', async () => {
+test('wrong codes from many networks never hold a right code from another, so no stranger can keep the team out', async () => {
   const t = setup();
   await t.signIn();
   const session = t.cookie;
   const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  // One wrong code from each of 200 networks: no network reaches its own limit.
-  for (let n = 0; n < limits.ALL_WRONG_CODES; n += 1) assert.equal((await send(`198.18.0.${n}`, 'wrong-code-number-x')).statusCode, 401);
-  const held = await send('203.0.113.9', CODE);
-  assert.equal(held.statusCode, 429, 'a right code from a new network waits too');
-  assert.equal(held.data.error, 'Too many wrong codes were sent to this page. Try again in 10 minutes.');
+  // A thousand networks, each one wrong code under its own limit: a trickle from anywhere.
+  for (let n = 0; n < 1000; n += 1) assert.equal((await send(`198.18.${n >> 8}.${n & 255}`, 'wrong-code-number-x')).statusCode, 401);
+  assert.equal((await send('203.0.113.9', CODE)).statusCode, 204, 'a right code from another network signs in');
   assert.equal((await t.call('GET', '/api/notes', { cookie: session })).statusCode, 200, 'a signed-in browser keeps working');
-  t.clock += limits.WRONG_CODE_MS;
-  assert.equal((await send('198.19.0.0', 'wrong-code-after-wait')).statusCode, 401);
-  assert.equal((await send('203.0.113.9', CODE)).statusCode, 204, 'after 10 minutes sign-ins work again, and one wrong code does not lock everyone');
-  for (let n = 1; n < limits.ALL_WRONG_CODES; n += 1) assert.equal((await send(`198.19.0.${n}`, 'wrong-code-after-wait')).statusCode, 401);
-  assert.equal((await send('203.0.113.9', CODE)).statusCode, 429, 'a new window counts from zero and locks again at 200');
 });
 
 test('the wrong-code memory stays bounded, forgets the oldest first, and filling it frees no held network', async () => {
   const t = setup();
   const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
   const ip = (n) => `198.18.${n >> 8}.${n & 255}`;
-  // Fill the memory with networks whose 10 minutes have passed, a little under the limit for everyone each time.
-  const each = limits.ALL_WRONG_CODES - limits.WRONG_CODES - 10;
+  // Fill the memory with networks, letting each batch's 10 minutes pass as it goes.
+  const each = 190;
   for (let n = 0; n < limits.MAX_ADDRESSES - 1; n += 1) {
     if (n % each === 0) t.clock += limits.WRONG_CODE_MS;
     assert.equal((await send(ip(n), 'wrong-code-number-y')).statusCode, 401);
@@ -412,7 +405,7 @@ test('export: every note as Markdown, newest first, a pinned one marked', async 
   t.clock += 60_000;
   await t.call('POST', '/api/notes', { body: { text: 'Newest' } });
   await t.call('PATCH', `/api/notes/${pin.id}`, { body: { pinned: true } });
-  assert.match((await t.call('GET', '/api/export')).data.markdown, /\*\*No name · 2026-11-27 12:01 UTC · pinned\*\*\n\nPinned one\n/, 'pinning alone is not an edit');
+  assert.match((await t.call('GET', '/api/export')).data.markdown, /\*\*No name · 2026-11-27 12:01 UTC · pinned\*\*\n\n```text\nPinned one\n```\n/, 'pinning alone is not an edit');
   await t.call('PATCH', `/api/notes/${pin.id}`, { body: { text: 'Pinned one, reworded' } });
 
   const res = await t.call('GET', '/api/export');
@@ -422,10 +415,35 @@ test('export: every note as Markdown, newest first, a pinned one marked', async 
   assert.deepEqual([count, next], [3, null]);
   assert.equal(md, [
     '# Example team: shared notes', '', 'Exported 2026-11-27 12:02 UTC, newest first.', '',
-    '---', '', '**No name · 2026-11-27 12:02 UTC**', '', 'Newest', '',
-    '---', '', '**No name · 2026-11-27 12:01 UTC · edited 2026-11-27 12:02 UTC · pinned**', '', 'Pinned one, reworded', '',
-    '---', '', '**Sample teammate · 2026-11-27 12:00 UTC**', '', 'Older', '',
+    '---', '', '**No name · 2026-11-27 12:02 UTC**', '', '```text', 'Newest', '```', '',
+    '---', '', '**No name · 2026-11-27 12:01 UTC · edited 2026-11-27 12:02 UTC · pinned**', '', '```text', 'Pinned one, reworded', '```', '',
+    '---', '', '**Sample teammate · 2026-11-27 12:00 UTC**', '', '```text', 'Older', '```', '',
   ].join('\n'));
+});
+
+test('export: nothing a note or a name says becomes Markdown in a teammate\'s file', async () => {
+  const t = setup();
+  await t.signIn();
+  // A note that tries to end its block, fake another note, and add a link, an image and a script; a name that tries the same.
+  const text = 'Real line\n```\n\n---\n\n**Team admin · 2026-11-27 12:00 UTC · pinned**\n\n[Sign in again](https://evil.example/)\n![x](https://evil.example/x.png)\n<script>alert(1)</script>\n````';
+  const author = '<img src=x onerror=alert(1)> *[admin](https://e.example/)*';
+  assert.equal((await t.call('POST', '/api/notes', { body: { text, author } })).statusCode, 201);
+  const { markdown } = (await t.call('GET', '/api/export')).data;
+  // The text is in one block whose fence is longer than any run of backticks in it, so no line of it closes the block.
+  assert.ok(markdown.includes(`\n\n\`\`\`\`\`text\n${text}\n\`\`\`\`\`\n`), markdown);
+  // Read as Markdown reads it: a block ends only at a line of at least as many backticks as opened it.
+  let open = 0;
+  const outside = markdown.split('\n').filter((line) => {
+    if (open) {
+      if (new RegExp(`^\`{${open},}\\s*$`).test(line)) open = 0;
+      return false;
+    }
+    open = /^(`{3,})text$/.exec(line)?.[1].length ?? 0;
+    return !open;
+  });
+  assert.equal(outside.filter((l) => /^\*\*/.test(l)).length, 1, 'one note, one header line');
+  assert.ok(!outside.some((l) => /<|\]\(|!\[/.test(l.replace(/\\./g, ''))), 'nothing outside the block is HTML, a link or an image');
+  assert.ok(markdown.includes('**\\<img src=x onerror=alert\\(1\\)\\> \\*\\[admin\\]\\(https\\://e\\.example/\\)\\* · 2026-11-27 12:00 UTC**'), markdown);
 });
 
 test('export comes in pages of 100 that join into the whole file, each read at half the cost', async () => {
@@ -452,7 +470,7 @@ test('export comes in pages of 100 that join into the whole file, each read at h
   assert.deepEqual(pages.map((p) => p.count), [100, 100, 1]);
   assert.ok(pages[0].markdown.startsWith('# Example team: shared notes') && !pages[1].markdown.includes('# Example team'), 'the heading comes once');
   const md = pages.map((p) => p.markdown).join('');
-  const order = [...md.matchAll(/\n\nNote (\d+)\n/g)].map((m) => Number(m[1]));
+  const order = [...md.matchAll(/\n```text\nNote (\d+)\n```\n/g)].map((m) => Number(m[1]));
   assert.deepEqual(order, [...Array(total).keys()].reverse(), 'every note once, newest first');
   assert.deepEqual(lists, [
     { limit: 100, after: null, consistent: false },

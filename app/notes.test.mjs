@@ -423,3 +423,10 @@ test('when the notes cannot be reached, the page says so and looks again, waitin
   assert.equal(env.root.querySelector('[data-view="notes"]').hidden, false);
   assert.equal(env.root.querySelectorAll('li.note').length, 1);
 });
+
+test('the sign-in hint tells whoever reads it where the code is, the AWS admin included', () => {
+  const page = readFileSync(new URL('./page/index.html', import.meta.url), 'utf8');
+  const hint = /<p class="hint">([^<]*)<\/p>/.exec(page)[1];
+  assert.match(hint, /invite link/);
+  assert.match(hint, /AWS Secrets Manager/, 'an AWS admin who opens the page first has no one else to ask');
+});

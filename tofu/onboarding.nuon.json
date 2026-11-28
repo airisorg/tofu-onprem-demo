@@ -16,7 +16,7 @@
     {
       "kind": "text",
       "title": "How this works",
-      "body": "Your AWS admin creates Nuon's setup stack. It starts a small installer machine in your account, which builds Shared notes (a web page, its API and a table for the notes) and later applies Tofu test vendor's updates. You type your team code on the stack's page in AWS. It is kept in your account and Tofu never receives it; the installer runs with admin rights, so Tofu test vendor's releases could read it, as they read your notes.",
+      "body": "You create Nuon's setup stack. It starts a small installer machine in your account, which builds Shared notes (a web page, its API and a table for the notes) and later applies Tofu test vendor's updates. You type your team code on the stack's page in AWS. It is kept in your account and Tofu never receives it; the installer runs with admin rights, so Tofu test vendor's releases could read it, as they read your notes.",
       "when": ["awaiting-aws-admin"]
     },
     {
@@ -33,7 +33,7 @@
     {
       "kind": "use",
       "title": "Use Shared notes",
-      "body": "Open the notes page and enter the team code your AWS admin typed in AWS; it is in your account's Secrets Manager. In the notes page, Invite copies a link that lets a colleague in without the code.",
+      "body": "Your team code is the one you typed on the setup stack's page in AWS, kept in Secrets Manager. In the notes page, Invite copies a link that lets a colleague in without it.",
       "items": [
         { "kind": "link", "label": "Open the notes page", "href": "{{app_url}}" },
         { "kind": "console", "label": "Find the team code in Secrets Manager", "resource_type": "AWS::SecretsManager::Secret", "id": "{{team_code_secret_arn}}" },
@@ -77,7 +77,7 @@
         { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." },
         { "label": "Data sent to your team (data transfer)", "usd_per_month": 0.1, "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free." }
       ],
-      "ceiling": { "label": "Most it can cost: Nuon's parts, plus every app part busy at its limit all month, with the table full at 5,000 notes", "usd_per_month": 403.55 },
+      "ceiling": { "label": "Most it can cost: Nuon's parts, plus every app part busy at its limit all month, with the table full at 5,000 notes", "usd_per_month": 403.55, "with": "with 3 requests at once" },
       "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: the installer's disk and its network traffic, both small."
     }
   ]

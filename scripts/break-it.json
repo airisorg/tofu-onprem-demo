@@ -423,10 +423,10 @@
   "to": "    } finally {\n      button.textContent = 'Export';"
  },
  {
-  "name": "the no-cap choice says nothing of an account allowed 100 at once",
+  "name": "the no-cap choice says nothing of what a new account can cost",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": ", or $6,983.88 at 100.",
-  "to": "."
+  "from": "        { \"label\": \"The same with no cap of its own, in a new AWS account, which allows 10 requests at once\", \"usd_per_month\": 845.71, \"with\": \"with no cap in a new account\" },\n",
+  "to": ""
  },
  {
   "name": "every address of one IPv6 network counted on its own",
@@ -439,18 +439,6 @@
   "file": "app/server.js",
   "from": ".map((g) => g.replace(/^0+(?=.)/, ''))",
   "to": ""
- },
- {
-  "name": "no limit on wrong codes from every network together",
-  "file": "app/server.js",
-  "from": "held(everyone, ALL_WRONG_CODES) ? everyone : null",
-  "to": "null"
- },
- {
-  "name": "the all-networks count never starts over",
-  "file": "app/server.js",
-  "from": "    if (now() - everyone.since >= WRONG_CODE_MS) Object.assign(everyone, { count: 0, since: now() });\n",
-  "to": "    if (everyone.since === -Infinity) everyone.since = now();\n"
  },
  {
   "name": "the wrong-code memory forgets the newest network first",
@@ -583,5 +571,65 @@
   "file": "app/page/notes.js",
   "from": "if (err.status === 401) return showSignIn();",
   "to": "return showSignIn();"
+ },
+ {
+  "name": "every network shares one wrong-code count, so a trickle from anywhere keeps the team out",
+  "file": "app/server.js",
+  "from": "function networkOf(ip) {\n",
+  "to": "function networkOf(ip) {\n  return 'every network';\n"
+ },
+ {
+  "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
+  "file": "app/server.js",
+  "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+  "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
+ },
+ {
+  "name": "export: the fence is three backticks, whatever runs of them the note holds",
+  "file": "app/server.js",
+  "from": "  const fence = '`'.repeat(Math.max(3, ...[...n.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));",
+  "to": "  const fence = '```';"
+ },
+ {
+  "name": "export: an author's name goes in unescaped",
+  "file": "app/server.js",
+  "from": "n.author ? plainMarkdown(n.author) : 'No name'",
+  "to": "n.author || 'No name'"
+ },
+ {
+  "name": "the Terraform module takes any secret ARN, a wildcard included",
+  "file": "deploy/nuon/terraform/variables.tf",
+  "from": "secret:[A-Za-z0-9/_+=.@-]+$",
+  "to": "secret:.+$"
+ },
+ {
+  "name": "the local server dies on a request it cannot read",
+  "file": "app/local.mjs",
+  "from": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n      } catch {\n        // A request Node takes but no URL parser reads (a path of \"//\", say) is answered, and the server keeps its notes.\n        out = { statusCode: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Bad request' };\n      }",
+  "to": "      const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});"
+ },
+ {
+  "name": "the no-cap ceiling is quoted at 100 at once, not 1,000",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"usd_per_month\": 52926.22",
+  "to": "\"usd_per_month\": 6983.88"
+ },
+ {
+  "name": "the ceiling does not say the cap it assumes",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": ", \"usd_per_month\": 339.2, \"with\": \"with 3 requests at once\" }",
+  "to": ", \"usd_per_month\": 339.2 }"
+ },
+ {
+  "name": "the AWS admin's own steps speak of the AWS admin as someone else",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"body\": \"You create one CloudFormation stack,",
+  "to": "\"body\": \"Your AWS admin creates one CloudFormation stack,"
+ },
+ {
+  "name": "the sign-in hint sends the AWS admin to the AWS admin",
+  "file": "app/page/index.html",
+  "from": "No code? Your AWS admin can send an invite link, or find the code in AWS Secrets Manager.",
+  "to": "No code? Ask your AWS admin for an invite link."
  }
 ]

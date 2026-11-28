@@ -55,7 +55,7 @@ export function toEvent(req, body) {
   };
 }
 
-export function serve({ port = Number(process.env.PORT ?? 8787), code = process.env.NOTES_CODE ?? randomBytes(16).toString('hex'), version = process.env.APP_VERSION ?? 'v2' } = {}) {
+export function serve({ port = Number(process.env.PORT ?? 8787), code = process.env.NOTES_CODE ?? randomBytes(16).toString('hex'), version = process.env.APP_VERSION ?? 'v2', log = console.log } = {}) {
   const app = createApp({
     env: { APP_VERSION: version, TEAM_NAME: process.env.TEAM_NAME ?? 'Our team' },
     store: memoryStore(),
@@ -71,15 +71,22 @@ export function serve({ port = Number(process.env.PORT ?? 8787), code = process.
       else chunks.push(c);
     });
     req.on('end', async () => {
-      const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});
+      let out;
+      try {
+        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});
+      } catch {
+        // A request Node takes but no URL parser reads (a path of "//", say) is answered, and the server keeps its notes.
+        out = { statusCode: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Bad request' };
+      }
       res.writeHead(out.statusCode, { ...out.headers, ...(out.cookies ? { 'Set-Cookie': out.cookies } : {}) });
       res.end(out.isBase64Encoded ? Buffer.from(out.body, 'base64') : out.body);
     });
   });
   server.listen(port, '127.0.0.1', () => {
-    console.log(`Shared notes (${version}) is running on this computer, with notes kept in memory.`);
-    console.log(`  Open:      http://localhost:${port}/#join=${code}`);
-    console.log(`  Team code: ${code}`);
+    const at = server.address().port;
+    log(`Shared notes (${version}) is running on this computer, with notes kept in memory.`);
+    log(`  Open:      http://localhost:${at}/#join=${code}`);
+    log(`  Team code: ${code}`);
   });
   return server;
 }

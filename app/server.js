@@ -26,7 +26,6 @@ const MAX_NOTES = 5000; // notes a team can keep, so the table's size, and its b
 const PAGE_SIZE = 50; // notes in one list answer: 50 of the longest notes are well under Lambda's 6 MB answer limit
 const EXPORT_PAGE = 100; // notes in one export request: the page asks for pages until it has them all
 const WRONG_CODES = 20; // wrong codes one network may send to one function instance in WRONG_CODE_MS
-const ALL_WRONG_CODES = 200; // wrong codes from every network together, per function instance, in WRONG_CODE_MS
 const WRONG_CODE_MS = 10 * 60_000;
 const MAX_ADDRESSES = 10_000; // networks one instance remembers wrong codes for
 const ID = /^[0-9a-z]{25}$/;
@@ -104,28 +103,23 @@ function createApp({
   }
   const clearCookie = () => `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
 
-  // Wrong codes, counted for each network (networkOf) and for every network together. A typed code (Nuon's setup stack
-  // takes one) could be guessed. A network that sent WRONG_CODES within WRONG_CODE_MS waits out the rest of that time;
-  // once ALL_WRONG_CODES have come from anywhere, every sign-in to this function instance waits, so a guesser gains
-  // nothing by changing addresses. People already signed in are not affected. A right code clears no count: it may come
-  // from a colleague on the guesser's network. Each function instance counts its own.
+  // Wrong codes, counted for each network (networkOf). A typed code (Nuon's setup stack takes one) could be guessed: a
+  // network that sent WRONG_CODES within WRONG_CODE_MS waits out the rest of that time. Nothing counts across networks:
+  // a stranger could then keep the whole team out with a trickle of wrong codes, and it would buy little, since a code
+  // has at least MIN_CODE_LENGTH characters (CloudFormation's is long and random) and the cap on requests at once
+  // bounds how many codes reach the app at all. People already signed in are not affected. A right code clears no
+  // count: it may come from a colleague on the guesser's network. Each function instance counts its own.
   const wrong = new Map(); // each network's count, the oldest first
-  const everyone = { count: 0, since: -Infinity };
-  const held = (seen, limit) => Boolean(seen) && now() - seen.since < WRONG_CODE_MS && seen.count >= limit;
   function stopIfTooManyWrong(network) {
-    const mine = wrong.get(network);
-    const seen = held(mine, WRONG_CODES) ? mine : held(everyone, ALL_WRONG_CODES) ? everyone : null;
-    if (!seen) return;
+    const seen = wrong.get(network);
+    if (!seen || now() - seen.since >= WRONG_CODE_MS || seen.count < WRONG_CODES) return;
     const leftMs = seen.since + WRONG_CODE_MS - now();
     const minutes = Math.ceil(leftMs / 60_000);
-    const what = seen === mine ? 'Too many wrong codes from your network.' : 'Too many wrong codes were sent to this page.';
-    throw new Refusal(429, `${what} Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
+    throw new Refusal(429, `Too many wrong codes from your network. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
       'Retry-After': String(Math.ceil(leftMs / 1000)),
     });
   }
   function wrongCode(network) {
-    if (now() - everyone.since >= WRONG_CODE_MS) Object.assign(everyone, { count: 0, since: now() });
-    everyone.count += 1;
     const seen = wrong.get(network);
     if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; return; }
     wrong.delete(network); // a new count goes to the back, so the oldest are first
@@ -420,11 +414,18 @@ function where(env, context, local, version) {
 const utc = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 /** The export file's first lines. */
 const exportHeading = ({ team, at }) => `# ${team}: shared notes\n\nExported ${utc(at)}, newest first.\n`;
-/** One note in the export file. */
+/**
+ * One note in the export file. Its text sits in a fenced block whose fence is longer than any run of backticks in it,
+ * so nothing a note says becomes Markdown: no heading, link, image or HTML, and no fake note after it. The name is
+ * escaped for the same reason.
+ */
 function exportNote(n) {
-  const by = [n.author || 'No name', utc(n.created), n.updated !== n.created ? `edited ${utc(n.updated)}` : '', n.pinned ? 'pinned' : ''].filter(Boolean);
-  return `\n---\n\n**${by.join(' · ')}**\n\n${n.text}\n`;
+  const by = [n.author ? plainMarkdown(n.author) : 'No name', utc(n.created), n.updated !== n.created ? `edited ${utc(n.updated)}` : '', n.pinned ? 'pinned' : ''].filter(Boolean);
+  const fence = '`'.repeat(Math.max(3, ...[...n.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `\n---\n\n**${by.join(' · ')}**\n\n${fence}text\n${n.text}\n${fence}\n`;
 }
+/** Text that Markdown shows as it is: each character that could start a link, an image, HTML or emphasis escaped. */
+const plainMarkdown = (text) => text.replace(/[\\`*_{}[\]()#+\-.!|<>&~:@]/g, (c) => `\\${c}`);
 
 // ---- The page ---------------------------------------------------------------------------------------------------
 
@@ -636,5 +637,5 @@ exports.handler = (event, context) => (app ??= createApp()).handle(event, contex
 exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
 exports.secretReader = secretReader;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, ALL_WRONG_CODES, WRONG_CODE_MS, MAX_ADDRESSES };
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, WRONG_CODE_MS, MAX_ADDRESSES };
 exports.networkOf = networkOf;
