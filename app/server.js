@@ -475,13 +475,14 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
     },
     async update(id, changes, at) {
       const { db, client: c } = client();
-      const names = { '#updated': 'updated' };
-      const values = { ':updated': { N: String(at) } };
-      const sets = ['#updated = :updated'];
+      // `updated` is when the text last changed: pinning a note doesn't mark it edited.
+      const names = {};
+      const values = {};
+      const sets = [];
       if (changes.text !== undefined) {
-        Object.assign(names, { '#text': 'text' });
-        Object.assign(values, { ':text': { S: changes.text } });
-        sets.push('#text = :text');
+        Object.assign(names, { '#text': 'text', '#updated': 'updated' });
+        Object.assign(values, { ':text': { S: changes.text }, ':updated': { N: String(at) } });
+        sets.push('#text = :text', '#updated = :updated');
       }
       if (changes.pinned !== undefined) {
         Object.assign(names, { '#pinned': 'pinned' });

@@ -319,5 +319,29 @@
   "file": "tofu/onboarding.nuon.json",
   "from": "\"color\": \"#0f766e\"",
   "to": "\"color\": \"#0f766f\""
+ },
+ {
+  "name": "pinning a note marks it edited (memory store)",
+  "file": "app/local.mjs",
+  "from": "Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});",
+  "to": "Object.assign(note, changes, { updated: at });"
+ },
+ {
+  "name": "pinning a note marks it edited (DynamoDB)",
+  "file": "app/server.js",
+  "from": "sets.push('#pinned = :pinned');",
+  "to": "sets.push('#pinned = :pinned'); names['#updated'] = 'updated'; values[':updated'] = { N: String(at) }; sets.push('#updated = :updated');"
+ },
+ {
+  "name": "editing a note leaves its edited time alone (DynamoDB)",
+  "file": "app/server.js",
+  "from": "sets.push('#text = :text', '#updated = :updated');",
+  "to": "sets.push('#text = :text');"
+ },
+ {
+  "name": "the release fingerprint hashes the file bytes",
+  "file": "deploy/cloudformation/release.mjs",
+  "from": ".update(JSON.stringify(sorted(JSON.parse(json))))",
+  "to": ".update(json)"
  }
 ]

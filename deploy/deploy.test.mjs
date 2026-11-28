@@ -1,6 +1,7 @@
 // What customers run: the CloudFormation template, the Terraform module Nuon runs, the bundled app both carry, and the
 // release script's bucket check. The template and the module must make the same app with the same limits.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { crc32 } from 'node:zlib';
 import { bundle, lambdaZip } from '../app/bundle.mjs';
 import { memoryStore } from '../app/local.mjs';
 import { OUTPUTS } from './build.mjs';
-import { bucketProblems } from './cloudformation/release.mjs';
+import { bucketProblems, fingerprint } from './cloudformation/release.mjs';
 import { BACKUP_DAYS, build, DEFAULT_CONCURRENCY, LATEST, MAX_CONCURRENCY, MAX_READS, MAX_WRITES, SAMPLE_CONNECTOR_ROLE_ARN, template, VERSIONS } from './cloudformation/template.mjs';
 import { appConfig } from './nuon/nuon.mjs';
 
@@ -236,4 +237,13 @@ test('a release goes only to a private bucket that keeps versions', () => {
   open.PublicAccessBlockConfiguration.RestrictPublicBuckets = false;
   assert.equal(bucketProblems({ versioning: { Status: 'Enabled' }, publicAccess: open }).length, 1);
   assert.equal(bucketProblems({ versioning: { Status: 'Enabled' }, publicAccess: null }).length, 1);
+});
+
+test('the release fingerprint ignores spacing and key order, and changes with the content', () => {
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  assert.equal(fingerprint('{ "b": 1, "a": [ { "d": 2, "c": 3 } ] }'), sha('{"a":[{"c":3,"d":2}],"b":1}'));
+  const json = build('v2', { connectorRoleArn: CONNECTOR });
+  assert.equal(fingerprint(JSON.stringify(JSON.parse(json))), fingerprint(json));
+  assert.notEqual(fingerprint(json), sha(json), 'the page shows the content fingerprint, not the file bytes');
+  assert.notEqual(fingerprint(build('v1', { connectorRoleArn: CONNECTOR })), fingerprint(json));
 });

@@ -110,16 +110,20 @@ test('the store changes only text, pinned and updated, and says when a note is g
   const store = dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk });
   await store.create(note(id(1), 'Hello', 1000));
 
+  // Pinning isn't an edit: `updated` stays when the text last changed.
   const pinned = await store.update(id(1), { pinned: true }, 2000);
-  assert.deepEqual(pinned, { id: id(1), text: 'Hello', author: 'Sam', pinned: true, created: 1000, updated: 2000 });
+  assert.deepEqual(pinned, { id: id(1), text: 'Hello', author: 'Sam', pinned: true, created: 1000, updated: 1000 });
   const sent = fake.sent.at(-1).input;
-  assert.equal(sent.UpdateExpression, 'SET #updated = :updated, #pinned = :pinned');
+  assert.equal(sent.UpdateExpression, 'SET #pinned = :pinned');
+  assert.deepEqual(Object.keys(sent.ExpressionAttributeNames), ['#pinned']);
   assert.equal(sent.ConditionExpression, 'attribute_exists(sk)');
   assert.equal(sent.ReturnValues, 'ALL_NEW');
 
   const edited = await store.update(id(1), { text: 'Hi' }, 3000);
   assert.equal(edited.text, 'Hi');
   assert.equal(edited.pinned, true);
+  assert.equal(edited.updated, 3000);
+  assert.equal(fake.sent.at(-1).input.UpdateExpression, 'SET #text = :text, #updated = :updated');
 
   assert.equal(await store.update(id(2), { text: 'x' }, 4000), null);
   assert.equal(await store.remove(id(1)), true);

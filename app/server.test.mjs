@@ -242,11 +242,12 @@ test('notes: add, list newest first, pin, edit and delete', async () => {
   assert.equal(pinned.statusCode, 200);
   assert.equal(pinned.data.note.pinned, true);
   assert.equal(pinned.data.note.text, 'First');
-  assert.notEqual(pinned.data.note.updated, pinned.data.note.created);
+  assert.equal(pinned.data.note.updated, pinned.data.note.created, 'pinning is not an edit');
 
   const edited = await t.call('PATCH', `/api/notes/${first.id}`, { body: { text: 'First, edited' } });
   assert.equal(edited.data.note.text, 'First, edited');
   assert.equal(edited.data.note.pinned, true);
+  assert.notEqual(edited.data.note.updated, edited.data.note.created, 'a text change is');
   assert.equal((await t.call('PATCH', `/api/notes/${first.id}`, { body: {} })).statusCode, 400);
 
   assert.equal((await t.call('DELETE', `/api/notes/${second.id}`)).statusCode, 204);
@@ -281,6 +282,8 @@ test('export: every note as Markdown, pinned first, as a file to save', async ()
   t.clock += 60_000;
   await t.call('POST', '/api/notes', { body: { text: 'Newest' } });
   await t.call('PATCH', `/api/notes/${pin.id}`, { body: { pinned: true } });
+  assert.match((await t.call('GET', '/api/export')).body, /\*\*No name · 2026-11-27 12:01 UTC · pinned\*\*\n\nPinned one\n/, 'pinning alone is not an edit');
+  await t.call('PATCH', `/api/notes/${pin.id}`, { body: { text: 'Pinned one, reworded' } });
 
   const res = await t.call('GET', '/api/export');
   assert.equal(res.statusCode, 200);

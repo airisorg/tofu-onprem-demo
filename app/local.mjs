@@ -29,7 +29,7 @@ export function memoryStore() {
     async update(id, changes, at) {
       const note = notes.get(id);
       if (!note) return null;
-      Object.assign(note, changes, { updated: at });
+      Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});
       return copy(note);
     },
     async remove(id) {

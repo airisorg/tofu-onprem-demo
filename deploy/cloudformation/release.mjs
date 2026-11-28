@@ -25,6 +25,13 @@ function aws(args, { profile, region }) {
   return out.trim() ? JSON.parse(out) : {};
 }
 
+/** The fingerprint a customer's page shows for a template: SHA-256 of its JSON with keys sorted, so spacing and key order don't change it. */
+export function fingerprint(json) {
+  const sorted = (v) => (Array.isArray(v) ? v.map(sorted)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+  return createHash('sha256').update(JSON.stringify(sorted(JSON.parse(json)))).digest('hex');
+}
+
 /** The bucket must keep versions and block every kind of public access; anything else is refused before an upload. */
 export function bucketProblems({ versioning, publicAccess }) {
   const problems = [];
@@ -68,9 +75,10 @@ function main(argv) {
       '--metadata', JSON.stringify({ 'app-version': VERSIONS[version].app, summary: VERSIONS[version].summary })], opts);
     const url = `https://${bucket}.s3.${values.region}.amazonaws.com/${key}?versionId=${encodeURIComponent(put.VersionId)}`;
     console.log(`Released ${version}: ${VERSIONS[version].summary}`);
-    console.log(`  sha256    ${createHash('sha256').update(json).digest('hex')}`);
-    console.log(`  template  ${url}`);
-    if (VERSIONS[version].broken) console.log(`  note      ${version} is broken on purpose, to show AWS rolling an update back.`);
+    console.log(`  fingerprint  ${fingerprint(json)}  (customers' pages show this)`);
+    console.log(`  file sha256  ${createHash('sha256').update(json).digest('hex')}`);
+    console.log(`  template     ${url}`);
+    if (VERSIONS[version].broken) console.log(`  note         ${version} is broken on purpose, to show AWS rolling an update back.`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
