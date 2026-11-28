@@ -115,8 +115,9 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         },
       },
 
-      // The code the team types into the page. AWS makes it up and keeps it in this account; no person is shown it.
-      // The app's own code can read it, as it reads the notes, so each release the customer takes is code they trust.
+      // The code the team types into the page. AWS makes it up and keeps it in this account. The app reads it to check
+      // sign-ins and puts it only in invite links for people already signed in; it sends it nowhere else. A release
+      // could read it as it reads the notes, so each release the customer takes is code they trust.
       TeamCodeSecret: {
         Type: 'AWS::SecretsManager::Secret',
         Properties: {

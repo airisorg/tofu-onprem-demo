@@ -1,5 +1,5 @@
-// The vendor's steps in Nuon, through Nuon's API, with the vendor's own Nuon token. Only the vendor runs these. Tofu's
-// status job reads install status with a separate read-only token and never runs them.
+// The vendor's steps in Nuon, through Nuon's API, with the vendor's own Nuon token. Only the vendor runs these; Tofu
+// only reads each install's status.
 //
 //   NUON_ORG_ID=<org id> NUON_TOKEN_FILE=~/.nuon-vendor-token node deploy/nuon/nuon.mjs <command> ...
 //

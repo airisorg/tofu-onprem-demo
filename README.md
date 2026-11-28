@@ -98,8 +98,9 @@ refuses a cap in new accounts, whose limit is 10 at once; choose 0 there. The ta
 
 ## Safety
 
-- **Sign-in:** the team code is generated in the customer's Secrets Manager; nobody outside the account sees it.
-  After the code, the browser gets a session cookie that scripts can't read (`HttpOnly`), that is sent only over
+- **Sign-in:** the team code is generated in the customer's Secrets Manager and stays in the customer's account.
+  The app reads it there and sends it nowhere else; people who have already signed in can copy an invite link that
+  carries it. After the code, the browser gets a session cookie that scripts can't read (`HttpOnly`), that is sent only over
   HTTPS (`Secure`) and only by this page (`SameSite=Strict`). Changing the team code signs everyone out within
   5 minutes.
 - **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
@@ -109,7 +110,7 @@ refuses a cap in new accounts, whose limit is 10 at once; choose 0 there. The ta
 - **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
   point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
 
-`npm test` runs the tests. `npm run prove` breaks each of 45 rules above on purpose, one at a time, in a copy of
+`npm test` runs the tests. `npm run prove` breaks each of 50 rules above on purpose, one at a time, in a copy of
 this repo, and checks that a test fails each time. It takes about a minute.
 
 ## Samples only

@@ -1,5 +1,5 @@
 // What Shared notes costs in the customer's AWS bill, worked out from AWS's public prices and the template's own
-// limits, so the figures in tofu/onboarding.*.json are calculated, not guessed. deploy.test.mjs checks those files
+// limits, so the figures in tofu/onboarding.*.json are calculated, not guessed. tofu/onboarding.test.mjs checks those files
 // against this one. Prices: US East (Ohio), read on the date below; AWS bills by use, so a month is an estimate.
 //
 //   node deploy/cost.mjs     prints a typical month and the most a month can cost, line by line
