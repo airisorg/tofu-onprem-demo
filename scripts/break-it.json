@@ -353,13 +353,13 @@
  {
   "name": "wrong codes are never limited",
   "file": "app/server.js",
-  "from": "      stopIfTooManyWrong(network);\n",
+  "from": "      stopIfTooManyWrong(counted);\n",
   "to": ""
  },
  {
   "name": "a wrong code is not counted",
   "file": "app/server.js",
-  "from": "        wrongCode(network);\n",
+  "from": "        wrongCode(counted);\n",
   "to": ""
  },
  {
@@ -371,8 +371,8 @@
  {
   "name": "the wrong-code limit counts only the first wrong code",
   "file": "app/server.js",
-  "from": "if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; return; }",
-  "to": "if (seen && now() - seen.since < WRONG_CODE_MS) { return; }"
+  "from": "if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; continue; }",
+  "to": "if (seen && now() - seen.since < WRONG_CODE_MS) { continue; }"
  },
  {
   "name": "the wrong-code memory grows without end",
@@ -431,7 +431,7 @@
  {
   "name": "every address of one IPv6 network counted on its own",
   "file": "app/server.js",
-  "from": "  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;",
+  "from": "  return `${groupsOf(ip).slice(0, 4).join(':')}::/64`;",
   "to": "  return ip;"
  },
  {
@@ -587,7 +587,7 @@
  {
   "name": "export: the fence is three backticks, whatever runs of them the note holds",
   "file": "app/server.js",
-  "from": "  const fence = '`'.repeat(Math.max(3, ...[...n.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));",
+  "from": "  const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
   "to": "  const fence = '```';"
  },
  {
@@ -631,5 +631,108 @@
   "file": "app/page/index.html",
   "from": "No code? Your AWS admin can send an invite link, or find the code in AWS Secrets Manager.",
   "to": "No code? Ask your AWS admin for an invite link."
+ },
+ {
+  "name": "sham: a comment beside the HTTP methods a log line names",
+  "harmless": true,
+  "file": "app/server.js",
+  "from": "// The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line.",
+  "to": "// (sham) The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line."
+ },
+ {
+  "name": "the session key holds only the code, so a stranger can make cookies for a guessed code",
+  "file": "app/server.js",
+  "from": "`shared-notes session|${secretVersion}|${teamcode}`",
+  "to": "`shared-notes session|${teamcode}`"
+ },
+ {
+  "name": "the team-code reader takes no version from Secrets Manager",
+  "file": "app/server.js",
+  "from": "return { code: out.SecretString ?? '', version: out.VersionId ?? '' };",
+  "to": "return { code: out.SecretString ?? '', version: '' };"
+ },
+ {
+  "name": "a new version of the secret keeps the old sessions",
+  "file": "app/server.js",
+  "from": "secretVersion = given && read.version ? String(read.version) : ownVersion;",
+  "to": "secretVersion = ownVersion;"
+ },
+ {
+  "name": "an IPv6 site is not counted, so one site multiplies its guesses by its networks",
+  "file": "app/server.js",
+  "from": "const counted = [networkOf(ip), siteOf(ip)].filter(Boolean);",
+  "to": "const counted = [networkOf(ip)];"
+ },
+ {
+  "name": "a site's count uses one network's limit",
+  "file": "app/server.js",
+  "from": "(key.endsWith('/48') ? WRONG_CODES_SITE : WRONG_CODES)",
+  "to": "WRONG_CODES"
+ },
+ {
+  "name": "an export note always takes a backtick fence, so 4,000 backticks triple its size",
+  "file": "app/server.js",
+  "from": "const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
+  "to": "const fence = '`'.repeat(ticks);"
+ },
+ {
+  "name": "a tilde fence ignores the tildes in the note",
+  "file": "app/server.js",
+  "from": "const [ticks, tildes] = [longest(/`+/g), longest(/~+/g)];",
+  "to": "const [ticks, tildes] = [longest(/`+/g), 3];"
+ },
+ {
+  "name": "a log line names any HTTP method, however long",
+  "file": "app/server.js",
+  "from": "method: METHODS.has(request.method) ? request.method : 'OTHER',",
+  "to": "method: request.method,"
+ },
+ {
+  "name": "the no-cap choice says nothing of the customer's other functions",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": " With 0, a flood can slow your other Lambda functions too.",
+  "to": ""
+ },
+ {
+  "name": "the CloudFormation cost step leaves out what its ceilings do not count",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": " Not counted: AWS's own answers to requests over the cap, and their TLS handshakes.",
+  "to": ""
+ },
+ {
+  "name": "the Nuon removal says nothing of the table's backup",
+  "file": "tofu/onboarding.nuon.json",
+  "from": ", and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too",
+  "to": ""
+ },
+ {
+  "name": "the launch step promises progress the page rarely shows",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "Check the box about IAM resources with custom names, then choose Create stack.\"",
+  "to": "Check the box about IAM resources with custom names, then choose Create stack. This page shows the progress.\""
+ },
+ {
+  "name": "the update steps leave out the IAM box AWS refuses an update without",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": " Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.",
+  "to": ""
+ },
+ {
+  "name": "the console button says it updates the stack, which it only opens",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"label\": \"Open the stack in AWS\"",
+  "to": "\"label\": \"Update the stack in AWS\""
+ },
+ {
+  "name": "the cap's help says neither how to tell nor where no cap's cost is",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "AWS refuses it where Service Quotas shows Lambda concurrent executions as 10, as in a new account: choose 0 there, then update the stack to 3 once AWS allows it. No cap can cost more (see the estimate).",
+  "to": "A new AWS account refuses it: choose 0 there, then update the stack to 3 once AWS allows it."
+ },
+ {
+  "name": "the Nuon text says the vendor reads the notes",
+  "file": "tofu/onboarding.nuon.json",
+  "from": "could read it and your notes.",
+  "to": "could read it, as they read your notes."
  }
 ]

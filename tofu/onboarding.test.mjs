@@ -103,3 +103,26 @@ test('the two files describe the same app and vendor, and name no real account o
     for (const email of text.match(/[\w.+-]+@[\w.-]+/g) ?? []) assert.match(email, /@example\.(com|org)$/, email);
   }
 });
+
+test('the files say what the ceilings leave out, what choosing no cap risks, and what removal keeps', () => {
+  const caveat = /Not counted:[^.]*AWS's own answers to requests over the cap,? (and|with) their TLS handshakes/;
+  for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) assert.match(step(file, 'cost').source, caveat, name);
+  const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
+  assert.match(cap.help, /With 0, a flood can slow your other Lambda functions too\./, 'no cap shares the account\'s capacity');
+  for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) assert.match(step(file, 'removal').body, /backup of the table in your account for 35 days/, name);
+  const readme = read('../README.md');
+  assert.match(readme, /shares the account's Lambda capacity in that Region/);
+  assert.ok(!/too long to guess/.test(readme), 'a typed code is only as strong as the person makes it');
+});
+
+test('the texts promise only what happens: no progress while AWS builds, every step of AWS\'s update, and what the vendor could read', () => {
+  // The status job reads every 5 minutes and AWS builds in about 2, so the page often goes straight to running.
+  assert.ok(!/progress/i.test(step(cfn, 'launch').body), step(cfn, 'launch').body);
+  const updates = step(cfn, 'updates');
+  assert.ok(updates.body.includes('Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.'), 'the step AWS refuses an update without');
+  assert.equal(updates.items.find((i) => i.kind === 'console').label, 'Open the stack in AWS', 'the console opens the stack, not its update');
+  const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
+  assert.ok(cap.help.includes('Service Quotas shows Lambda concurrent executions as 10') && cap.help.includes('(see the estimate)'), 'how to tell, and where its cost is');
+  const how = nuon.steps.find((s) => s.kind === 'text').body;
+  assert.ok(!/as they read your notes/.test(how) && how.includes('could read it and your notes'), 'the vendor could read the notes; it is not said to do so');
+});

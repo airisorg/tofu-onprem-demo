@@ -284,6 +284,9 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
   // break takes 2 for its 1 in the table. The shortest notes are the ones their ids and times add the most to.
   const long = (s) => Array.from({ length: limits.MAX_TEXT }, (_, i) => [...s][i % [...s].length]).join('');
   const name = (s) => s.repeat(limits.MAX_AUTHOR);
+  // In the export, a note's fence grows with the runs of backticks or tildes in it, and a name's every Markdown
+  // character gets a backslash, which JSON doubles: those notes too.
+  const half = '`'.repeat(limits.MAX_TEXT / 2) + '~'.repeat(limits.MAX_TEXT / 2);
   const worst = [
     { text: long('😀'), author: name('😀') },
     { text: long('"'), author: name('"') },
@@ -291,6 +294,9 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     { text: long('"\n\t') },
     { text: '"', author: name('"') },
     { text: 'x' },
+    { text: long('`'), author: name('`') },
+    { text: half, author: name('*') },
+    { text: 'x', author: name('*') },
   ];
   const notes = () => [...fake.items.values()].filter((i) => i.pk.S === 'notes').sort((a, b) => (a.sk.S < b.sk.S ? 1 : -1));
   const bytes = (items) => items.reduce((a, i) => a + sizeOf(i), 0);
@@ -310,10 +316,11 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     assert.ok(wire(out) <= ANSWER_BYTES + JSON_GROWTH * sizeOf(item), `${wire(out)} bytes from ${sizeOf(item)} written`);
   }
   // A page of the shortest notes is where ids and times add the most, and a page of the longest where escapes do.
-  for (const [many, text] of [[limits.PAGE_SIZE, 'x'], [limits.EXPORT_PAGE, 'x'], [limits.EXPORT_PAGE * 2, long('"')]]) {
+  for (const [many, text, author] of [[limits.PAGE_SIZE, 'x', name('"')], [limits.EXPORT_PAGE, 'x', name('*')], [limits.EXPORT_PAGE * 2, long('"'), name('"')],
+    [limits.EXPORT_PAGE * 3, long('`'), name('`')], [limits.EXPORT_PAGE * 4, half, name('*')]]) {
     while (notes().length < many) {
       clock += 1;
-      assert.equal((await call('POST', '/api/notes', { text, author: name('"') })).statusCode, 201);
+      assert.equal((await call('POST', '/api/notes', { text, author })).statusCode, 201);
     }
     for (const [path, size] of [['/api/notes', limits.PAGE_SIZE], ['/api/export', limits.EXPORT_PAGE]]) {
       const out = await call('GET', path);
@@ -331,19 +338,19 @@ function wire(out) {
   return Buffer.byteLength(lines.join('\r\n')) + 4 + 300 + body.length;
 }
 
-test('the team-code reader asks Secrets Manager for the one secret, and makes one client', async () => {
+test('the team-code reader asks Secrets Manager for the one secret, with its version, and makes one client', async () => {
   const asked = [];
   let clients = 0;
   const sm = {
     GetSecretValueCommand: class { constructor(input) { this.input = input; } },
     SecretsManagerClient: class {
       constructor(config) { clients += 1; this.config = config; }
-      async send(cmd) { asked.push({ region: this.config.region, ...cmd.input }); return { SecretString: 'sample-team-code-for-tests' }; }
+      async send(cmd) { asked.push({ region: this.config.region, ...cmd.input }); return { SecretString: 'sample-team-code-for-tests', VersionId: 'sample-version-0001' }; }
     },
   };
   const arn = 'arn:aws:secretsmanager:us-east-2:123456789012:secret:shared-notes/team-code-AbCdEf';
   const read = secretReader({ arn, region: 'us-east-2', load: () => sm });
-  assert.equal(await read(), 'sample-team-code-for-tests');
+  assert.deepEqual(await read(), { code: 'sample-team-code-for-tests', version: 'sample-version-0001' });
   await read();
   assert.equal(clients, 1);
   assert.deepEqual(asked, [{ region: 'us-east-2', SecretId: arn }, { region: 'us-east-2', SecretId: arn }]);

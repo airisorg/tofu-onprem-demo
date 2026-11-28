@@ -98,8 +98,10 @@ Prices for US East (Ohio), read 2026-11-27. Run `npm run cost` to see the sums.
 
 Lambda answers at most 10 requests a second for each request it may run at once, so the cap bounds the bill. AWS keeps
 100 of an account's limit free for its other functions, so it refuses a cap of 3 in an account allowed 102 or fewer
-at once, as new accounts are; choose 0 there, and the account's own limit is the cap. AWS raises a new account's
-limit as the account is used, 1,000 at once by default, so update a stack set to 0 to 3 once AWS allows it. The table
+at once, as new accounts are; choose 0 there, and the account's own limit is the cap. With 0 the function sets
+nothing aside and shares the account's Lambda capacity in that Region, so a flood of requests to its address can slow
+the customer's other Lambda functions too. AWS raises a new account's limit as the account is used, 1,000 at once by
+default, so update a stack set to 0 to 3 once AWS allows it. The table
 is also capped, at 25 reads and 5 writes a second, and a team keeps at most 5,000 notes. A stack updated from an
 earlier release of this repo, which kept no count, counts only the notes added after the update.
 
@@ -116,11 +118,14 @@ That is the price of a bill that cannot run away.
   customer's AWS admin types it into Nuon's setup stack, and the app refuses one shorter than 20 characters. Either
   way it stays in the customer's account. The app reads it there and sends it nowhere else; people who have already
   signed in can copy an invite link that carries it. Each running copy of the function (at most 3 with the default
-  cap) counts wrong codes for each network, an IPv4 address or an IPv6 /64: one that sends 20 within 10 minutes waits
-  out the rest of those 10 minutes there, and a right code doesn't reset the count. Nothing counts across networks:
-  that would let a stranger keep the whole team out with a trickle of wrong codes, and a code of at least 20
-  characters (CloudFormation's is random) is too long to guess. After the code, the browser gets a session cookie that scripts can't read (`HttpOnly`),
-  that is sent only over HTTPS (`Secure`) and only by this page (`SameSite=Strict`). Signing out ends that browser's
+  cap) counts wrong codes for each network, an IPv4 address or an IPv6 /64, and for each IPv6 /48: a network that
+  sends 20 within 10 minutes, or a /48 that sends 100, waits out the rest of those 10 minutes there, and a right code
+  doesn't reset the count. Nothing counts across all networks: that would let a stranger keep the whole team out with
+  a trickle of wrong codes. CloudFormation's code is long and random; a code a person types (Nuon's) is only as hard to
+  guess as they make it, so make it with a password manager. After the code, the browser gets a session cookie that
+  scripts can't read (`HttpOnly`), that is sent only over HTTPS (`Secure`) and only by this page (`SameSite=Strict`).
+  The cookie is signed with the code and the secret's version, which only AWS and the app know, so a guessed code
+  cannot be tested by making cookies: every guess goes through sign-in and is counted. Signing out ends that browser's
   session; changing the team code signs everyone out within 5 minutes.
 - **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
   must come from the page itself. Every input has a size limit, teams hold at most 5,000 notes, and unknown fields are
@@ -134,7 +139,7 @@ That is the price of a bill that cannot run away.
 - **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
   point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
 
-`npm test` runs the tests. `npm run prove` breaks each of 102 rules above on purpose, one at a time, in a copy of
+`npm test` runs the tests. `npm run prove` breaks each of 118 rules above on purpose, one at a time, in a copy of
 this repo, and checks that a test fails each time. It takes about a minute.
 
 ## Samples only

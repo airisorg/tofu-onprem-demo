@@ -25,7 +25,7 @@
       "body": "You can change these later by updating the stack.",
       "fields": [
         { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
-        { "param": "MaxConcurrentRequests", "label": "Most requests at once (0 means no cap)", "help": "Keep 3. A new AWS account refuses it: choose 0 there, then update the stack to 3 once AWS allows it.", "default": "3", "choices": ["3", "0"] }
+        { "param": "MaxConcurrentRequests", "label": "Most requests at once (0 means no cap)", "help": "Keep 3. AWS refuses it where Service Quotas shows Lambda concurrent executions as 10, as in a new account: choose 0 there, then update the stack to 3 once AWS allows it. No cap can cost more (see the estimate). With 0, a flood can slow your other Lambda functions too.", "default": "3", "choices": ["3", "0"] }
       ]
     },
     {
@@ -36,7 +36,7 @@
     {
       "kind": "launch",
       "title": "Create the stack in AWS",
-      "body": "AWS opens with everything filled in. Check the box about IAM resources with custom names, then choose Create stack. This page shows the progress.",
+      "body": "AWS opens with everything filled in. Check the box about IAM resources with custom names, then choose Create stack.",
       "button": "Create stack in AWS"
     },
     {
@@ -57,9 +57,9 @@
     {
       "kind": "updates",
       "title": "Updates",
-      "body": "Nothing changes until you apply a new version. In AWS, choose Update, then Replace existing template, and paste the new template's address. If the update fails, AWS puts the current version back.",
+      "body": "Nothing changes until you apply a new version. In AWS, choose Update, then Replace existing template, and paste the new template's address. Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit. If the update fails, AWS puts the current version back.",
       "items": [
-        { "kind": "console", "label": "Update the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
         { "kind": "value", "label": "New template's address", "value": "{{offer_template_url}}" },
         { "kind": "command", "label": "Apply the new version with the AWS CLI", "run": "aws cloudformation update-stack --region {{region}} --stack-name {{stack_name}} --template-url '{{offer_template_url}}' --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=TeamName,UsePreviousValue=true ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ParameterKey=TofuStatusExternalId,UsePreviousValue=true" }
       ]
@@ -94,7 +94,7 @@
         { "label": "The same with no cap of its own, in a new AWS account, which allows 10 requests at once", "usd_per_month": 845.71, "with": "with no cap in a new account" },
         { "label": "The same with no cap of its own, once AWS allows the account 1,000 requests at once", "usd_per_month": 52926.22, "with": "with no cap at 1,000 at once" }
       ],
-      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates."
+      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: AWS's own answers to requests over the cap, and their TLS handshakes."
     }
   ]
 }

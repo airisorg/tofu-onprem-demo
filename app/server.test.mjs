@@ -1,7 +1,7 @@
 // The notes app's server: sign-in, the session cookie, what it accepts, what it answers and what it logs. Each test
 // drives createApp() the way Lambda does, with notes in memory, a fixed team code and a clock the test moves.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
@@ -134,6 +134,30 @@ test('a session cookie that was changed, is too old or comes from the future is 
   assert.equal((await t2.call('GET', '/api/session')).statusCode, 401);
 });
 
+test('a stranger who guesses the code cannot make a session cookie with it: the key also holds the secret\'s version', async () => {
+  const t = setup();
+  t.app = createApp({ env: ENV, store: memoryStore(), now: () => t.clock, log: () => {}, readTeamCode: async () => ({ code: t.code, version: 'sample-version-0001' }) });
+  await t.signIn();
+  assert.equal((await t.call('GET', '/api/session')).statusCode, 200, 'a real session works');
+  const issued = Math.floor(t.clock / 1000).toString(36);
+  const made = (key) => `__Host-notes_session=${issued}.${createHmac('sha256', key).update(issued).digest('base64url')}`;
+  // The code alone, as a guesser would key it; the code with a version that is not the secret's.
+  for (const key of [`shared-notes session|${CODE}`, `shared-notes session||${CODE}`, `shared-notes session|v1|${CODE}`]) {
+    assert.equal((await t.call('GET', '/api/notes', { cookie: made(key) })).statusCode, 401, key);
+  }
+});
+
+test('a new version of the secret signs everyone out, even with the same code', async () => {
+  const t = setup();
+  let version = 'sample-version-0001';
+  t.app = createApp({ env: ENV, store: memoryStore(), now: () => t.clock, log: () => {}, readTeamCode: async () => ({ code: t.code, version }) });
+  await t.signIn();
+  version = 'sample-version-0002'; // the admin saved the secret again
+  t.clock += limits.CODE_CACHE_MS;
+  assert.equal((await t.call('GET', '/api/session')).statusCode, 401);
+  assert.equal((await t.call('POST', '/api/session', { body: { code: t.code } })).statusCode, 204, 'the code still signs in');
+});
+
 test('rotating the team code in Secrets Manager signs everyone out, and the new code works', async () => {
   const t = setup();
   await t.signIn();
@@ -211,6 +235,35 @@ test('an IPv6 network is counted as one: its first 64 bits, as one home or offic
   for (let i = 0; i < limits.WRONG_CODES; i += 1) assert.equal((await send(`2001:db8:5:6::${(i + 1).toString(16)}`, `wrong-code-number-${i}`)).statusCode, 401);
   assert.equal((await send('2001:db8:5:6:ffff:ffff:ffff:ffff', CODE)).statusCode, 429, 'a new address in the same /64 is held');
   assert.equal((await send('2001:db8:5:7::1', CODE)).statusCode, 204, 'the next /64 is another network');
+});
+
+test('an IPv6 site is counted too, its first 48 bits, so one site cannot multiply its guesses by its networks', async () => {
+  const { siteOf } = require('./server.js');
+  assert.equal(siteOf('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1::/48');
+  assert.equal(siteOf('2001:db8::1'), '2001:db8:0::/48');
+  assert.equal(siteOf('198.51.100.7'), null, 'an IPv4 address has no site');
+  assert.equal(siteOf('::ffff:198.51.100.7'), null);
+  const t = setup();
+  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
+  // Each /64 stays under its own limit; together they reach the site's.
+  let sent = 0;
+  for (let net = 0; sent < limits.WRONG_CODES_SITE; net += 1) {
+    for (let i = 0; i < limits.WRONG_CODES - 1 && sent < limits.WRONG_CODES_SITE; i += 1, sent += 1) {
+      assert.equal((await send(`2001:db8:5:${net.toString(16)}::${(i + 1).toString(16)}`, `wrong-code-number-${sent}`)).statusCode, 401);
+    }
+  }
+  assert.equal((await send('2001:db8:5:ffff::1', CODE)).statusCode, 429, 'a /64 of the site that sent nothing is held too');
+  assert.equal((await send('2001:db8:6::1', CODE)).statusCode, 204, 'another site is not');
+});
+
+test('a log line names only a standard HTTP method, so a long made-up one cannot lengthen it', async () => {
+  const t = setup();
+  await t.call('M'.repeat(8000), '/api/notes');
+  const line = t.logs.at(-1);
+  assert.equal(line.method, 'OTHER');
+  assert.ok(JSON.stringify(line).length < 300, `${JSON.stringify(line).length} characters`);
+  await t.call('GET', '/api/health');
+  assert.equal(t.logs.at(-1).method, 'GET');
 });
 
 test('wrong codes from many networks never hold a right code from another, so no stranger can keep the team out', async () => {
@@ -429,21 +482,40 @@ test('export: nothing a note or a name says becomes Markdown in a teammate\'s fi
   const author = '<img src=x onerror=alert(1)> *[admin](https://e.example/)*';
   assert.equal((await t.call('POST', '/api/notes', { body: { text, author } })).statusCode, 201);
   const { markdown } = (await t.call('GET', '/api/export')).data;
-  // The text is in one block whose fence is longer than any run of backticks in it, so no line of it closes the block.
-  assert.ok(markdown.includes(`\n\n\`\`\`\`\`text\n${text}\n\`\`\`\`\`\n`), markdown);
-  // Read as Markdown reads it: a block ends only at a line of at least as many backticks as opened it.
-  let open = 0;
+  // The text is in one block whose fence is longer than any run of its own character in it, so no line of it closes
+  // the block: here tildes, since the text holds runs of backticks and no tilde.
+  assert.ok(markdown.includes(`\n\n~~~text\n${text}\n~~~\n`), markdown);
+  // Read as Markdown reads it: a block ends only at a line of at least as many of the same character as opened it.
+  let open = null;
   const outside = markdown.split('\n').filter((line) => {
     if (open) {
-      if (new RegExp(`^\`{${open},}\\s*$`).test(line)) open = 0;
+      if (new RegExp(`^\\${open[0]}{${open.length},}\\s*$`).test(line)) open = null;
       return false;
     }
-    open = /^(`{3,})text$/.exec(line)?.[1].length ?? 0;
+    open = /^(`{3,}|~{3,})text$/.exec(line)?.[1] ?? null;
     return !open;
   });
   assert.equal(outside.filter((l) => /^\*\*/.test(l)).length, 1, 'one note, one header line');
   assert.ok(!outside.some((l) => /<|\]\(|!\[/.test(l.replace(/\\./g, ''))), 'nothing outside the block is HTML, a link or an image');
   assert.ok(markdown.includes('**\\<img src=x onerror=alert\\(1\\)\\> \\*\\[admin\\]\\(https\\://e\\.example/\\)\\* · 2026-11-27 12:00 UTC**'), markdown);
+});
+
+test('export: each note\'s fence is the shorter of backticks and tildes, so a run of either cannot triple a note\'s size', async () => {
+  const t = setup();
+  await t.signIn();
+  const cases = [
+    ['`'.repeat(4000), '~~~'],
+    ['~'.repeat(4000), '```'],
+    [`${'`'.repeat(10)}\n${'~'.repeat(4)}`, '~~~~~'],
+    [`${'~'.repeat(10)}\n${'`'.repeat(4)}`, '`````'],
+    ['plain text', '```'],
+  ];
+  for (const [text, fence] of cases) {
+    t.clock += 1000;
+    assert.equal((await t.call('POST', '/api/notes', { body: { text } })).statusCode, 201);
+    const { markdown } = (await t.call('GET', '/api/export')).data;
+    assert.ok(markdown.includes(`\n\n${fence}text\n${text}\n${fence}\n`), `${text.slice(0, 12)}: ${fence}`);
+  }
 });
 
 test('export comes in pages of 100 that join into the whole file, each read at half the cost', async () => {

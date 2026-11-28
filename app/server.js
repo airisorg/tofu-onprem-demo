@@ -26,7 +26,13 @@ const MAX_NOTES = 5000; // notes a team can keep, so the table's size, and its b
 const PAGE_SIZE = 50; // notes in one list answer: 50 of the longest notes are well under Lambda's 6 MB answer limit
 const EXPORT_PAGE = 100; // notes in one export request: the page asks for pages until it has them all
 const WRONG_CODES = 20; // wrong codes one network may send to one function instance in WRONG_CODE_MS
+// Wrong codes one IPv6 /48, what one site or company is usually given (up to 65,536 networks of /64), may send in that
+// time: five networks' worth, so an office whose people mistype still gets in, while one site cannot multiply its
+// guesses by the networks it holds.
+const WRONG_CODES_SITE = 5 * WRONG_CODES;
 const WRONG_CODE_MS = 10 * 60_000;
+// The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line.
+const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const MAX_ADDRESSES = 10_000; // networks one instance remembers wrong codes for
 const ID = /^[0-9a-z]{25}$/;
 
@@ -73,12 +79,18 @@ function createApp({
   const cookieName = local ? 'notes_session' : '__Host-notes_session';
 
   // The team code, read from Secrets Manager and kept for a few minutes, a code too short to use included: refusing
-  // every sign-in must not cost a Secrets Manager read each time.
+  // every sign-in must not cost a Secrets Manager read each time. With it comes the secret's version, which keys the
+  // sessions too; a reader that gives none (this computer, the tests) gets this instance's own random one.
+  const ownVersion = crypto.randomBytes(16).toString('hex');
   let code = null;
+  let secretVersion = ownVersion;
   let codeReadAt = -Infinity;
   async function teamCode(trace, { fresh = false } = {}) {
     if (fresh || code === null || now() - codeReadAt >= CODE_CACHE_MS) {
-      code = String(await timed(trace, 'secret', readTeamCode)).trim();
+      const read = await timed(trace, 'secret', readTeamCode);
+      const given = read !== null && typeof read === 'object';
+      code = String(given ? read.code ?? '' : read).trim();
+      secretVersion = given && read.version ? String(read.version) : ownVersion;
       codeReadAt = now();
     }
     if (code.length < MIN_CODE_LENGTH) {
@@ -94,8 +106,10 @@ function createApp({
     return check(await teamCode(trace, { fresh: true }));
   }
 
-  // A session is the time it started and a MAC over it, keyed by the team code: rotating the code signs everyone out.
-  const sign = (teamcode, issued) => crypto.createHmac('sha256', `shared-notes session|${teamcode}`).update(issued).digest('base64url');
+  // A session is the time it started and a MAC over it, keyed by the team code and the secret's version: changing the
+  // code signs everyone out, and a stranger who guesses a code cannot make a cookie to test it with, since only AWS and
+  // the app know the version (GetSecretValue gives it with the code). A guess must go through sign-in, which counts it.
+  const sign = (teamcode, issued) => crypto.createHmac('sha256', `shared-notes session|${secretVersion}|${teamcode}`).update(issued).digest('base64url');
   function sessionCookie(teamcode) {
     const issued = Math.floor(now() / 1000).toString(36);
     const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
@@ -103,28 +117,32 @@ function createApp({
   }
   const clearCookie = () => `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
 
-  // Wrong codes, counted for each network (networkOf). A typed code (Nuon's setup stack takes one) could be guessed: a
-  // network that sent WRONG_CODES within WRONG_CODE_MS waits out the rest of that time. Nothing counts across networks:
-  // a stranger could then keep the whole team out with a trickle of wrong codes, and it would buy little, since a code
-  // has at least MIN_CODE_LENGTH characters (CloudFormation's is long and random) and the cap on requests at once
-  // bounds how many codes reach the app at all. People already signed in are not affected. A right code clears no
+  // Wrong codes, counted for each network (networkOf), and for each IPv6 site (siteOf). A typed code (Nuon's setup
+  // stack takes one) could be guessed: a network that sent WRONG_CODES, or a site that sent WRONG_CODES_SITE, within
+  // WRONG_CODE_MS waits out the rest of that time. Nothing counts across all networks: a stranger could then keep the
+  // whole team out with a trickle of wrong codes. People already signed in are not affected. A right code clears no
   // count: it may come from a colleague on the guesser's network. Each function instance counts its own.
-  const wrong = new Map(); // each network's count, the oldest first
-  function stopIfTooManyWrong(network) {
-    const seen = wrong.get(network);
-    if (!seen || now() - seen.since >= WRONG_CODE_MS || seen.count < WRONG_CODES) return;
-    const leftMs = seen.since + WRONG_CODE_MS - now();
-    const minutes = Math.ceil(leftMs / 60_000);
-    throw new Refusal(429, `Too many wrong codes from your network. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
-      'Retry-After': String(Math.ceil(leftMs / 1000)),
-    });
+  const wrong = new Map(); // each network's or site's count, the oldest first
+  const limitOf = (key) => (key.endsWith('/48') ? WRONG_CODES_SITE : WRONG_CODES);
+  function stopIfTooManyWrong(keys) {
+    for (const key of keys) {
+      const seen = wrong.get(key);
+      if (!seen || now() - seen.since >= WRONG_CODE_MS || seen.count < limitOf(key)) continue;
+      const leftMs = seen.since + WRONG_CODE_MS - now();
+      const minutes = Math.ceil(leftMs / 60_000);
+      throw new Refusal(429, `Too many wrong codes from your network. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
+        'Retry-After': String(Math.ceil(leftMs / 1000)),
+      });
+    }
   }
-  function wrongCode(network) {
-    const seen = wrong.get(network);
-    if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; return; }
-    wrong.delete(network); // a new count goes to the back, so the oldest are first
-    while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);
-    wrong.set(network, { count: 1, since: now() });
+  function wrongCode(keys) {
+    for (const key of keys) {
+      const seen = wrong.get(key);
+      if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; continue; }
+      wrong.delete(key); // a new count goes to the back, so the oldest are first
+      while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);
+      wrong.set(key, { count: 1, since: now() });
+    }
   }
 
   async function signedIn(request) {
@@ -144,11 +162,12 @@ function createApp({
 
     ['POST', /^\/api\/session$/, 'sign-in', async (r) => {
       const { code: given } = fields(r.body, { code: 'string' });
-      const network = networkOf(r.event?.requestContext?.http?.sourceIp ?? 'unknown');
-      stopIfTooManyWrong(network);
+      const ip = r.event?.requestContext?.http?.sourceIp ?? 'unknown';
+      const counted = [networkOf(ip), siteOf(ip)].filter(Boolean);
+      stopIfTooManyWrong(counted);
       const ok = typeof given === 'string' && given.length <= 200 && await withCode(r.trace, (c) => same(given.trim(), c));
       if (!ok) {
-        wrongCode(network);
+        wrongCode(counted);
         throw new Refusal(401, "That code doesn't match. Check it in Secrets Manager, or ask for a new invite link.");
       }
       return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };
@@ -250,7 +269,7 @@ function createApp({
     // One line per request: what was asked and how long each part took. Never a note, a name or a code.
     log({
       route: out.route,
-      method: request.method,
+      method: METHODS.has(request.method) ? request.method : 'OTHER',
       status: out.status,
       ms,
       ...Object.fromEntries(Object.entries(trace).map(([k, v]) => [`${k}_ms`, Math.round(v)])),
@@ -295,11 +314,22 @@ function afterOf(request) {
 function networkOf(ip) {
   const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
   if (v4 || !ip.includes(':')) return v4 ? v4[1] : ip;
+  return `${groupsOf(ip).slice(0, 4).join(':')}::/64`;
+}
+
+/** The site an IPv6 sign-in came from: its first 48 bits, what one site or company is usually given. Null for IPv4. */
+function siteOf(ip) {
+  if (/^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.test(ip) || !ip.includes(':')) return null;
+  return `${groupsOf(ip).slice(0, 3).join(':')}::/48`;
+}
+
+/** An IPv6 address's eight groups, each without its leading zeros. */
+function groupsOf(ip) {
   const [head, tail] = ip.toLowerCase().split('%')[0].split('::');
   const left = head ? head.split(':') : [];
   const right = tail ? tail.split(':') : [];
   const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+  return groups.map((g) => g.replace(/^0+(?=.)/, ''));
 }
 
 function cookieOf(event, name) {
@@ -415,13 +445,16 @@ const utc = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + 
 /** The export file's first lines. */
 const exportHeading = ({ team, at }) => `# ${team}: shared notes\n\nExported ${utc(at)}, newest first.\n`;
 /**
- * One note in the export file. Its text sits in a fenced block whose fence is longer than any run of backticks in it,
- * so nothing a note says becomes Markdown: no heading, link, image or HTML, and no fake note after it. The name is
- * escaped for the same reason.
+ * One note in the export file. Its text sits in a fenced block whose fence is longer than any run of its own
+ * character in it, so nothing a note says becomes Markdown: no heading, link, image or HTML, and no fake note after
+ * it. The fence is backticks or tildes, whichever is shorter: a note of 4,000 backticks then takes a fence of 3 tildes,
+ * and the export stays within twice the bytes of the notes it read (deploy/cost.mjs). The name is escaped too.
  */
 function exportNote(n) {
   const by = [n.author ? plainMarkdown(n.author) : 'No name', utc(n.created), n.updated !== n.created ? `edited ${utc(n.updated)}` : '', n.pinned ? 'pinned' : ''].filter(Boolean);
-  const fence = '`'.repeat(Math.max(3, ...[...n.text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  const longest = (re) => Math.max(3, ...[...n.text.matchAll(re)].map((m) => m[0].length + 1));
+  const [ticks, tildes] = [longest(/`+/g), longest(/~+/g)];
+  const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);
   return `\n---\n\n**${by.join(' · ')}**\n\n${fence}text\n${n.text}\n${fence}\n`;
 }
 /** Text that Markdown shows as it is: each character that could start a link, an image, HTML or emphasis escaped. */
@@ -487,7 +520,7 @@ function secretReader({ arn, region, load = () => require('@aws-sdk/client-secre
     const sm = load();
     client ??= new sm.SecretsManagerClient({ region });
     const out = await client.send(new sm.GetSecretValueCommand({ SecretId: arn }));
-    return out.SecretString ?? '';
+    return { code: out.SecretString ?? '', version: out.VersionId ?? '' };
   };
 }
 
@@ -637,5 +670,6 @@ exports.handler = (event, context) => (app ??= createApp()).handle(event, contex
 exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
 exports.secretReader = secretReader;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, WRONG_CODE_MS, MAX_ADDRESSES };
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, WRONG_CODES_SITE, WRONG_CODE_MS, MAX_ADDRESSES };
 exports.networkOf = networkOf;
+exports.siteOf = siteOf;
