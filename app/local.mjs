@@ -1,0 +1,85 @@
+// Runs Shared notes on this computer, with notes kept in memory: no AWS account needed.
+//
+//   npm start            then open the invite link it prints
+//   PORT=9000 npm start
+//
+// The server is the same code that runs in Lambda (server.js); only the store, the team code and the cookie's
+// Secure flag differ, because http://localhost is not https.
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { createApp } = require('./server.js');
+
+/** The store server.js uses, with notes in memory instead of DynamoDB. */
+export function memoryStore() {
+  const notes = new Map();
+  const copy = (n) => ({ ...n });
+  return {
+    async list(limit) {
+      const all = [...notes.values()].sort((a, b) => (a.id < b.id ? 1 : -1));
+      return { notes: all.slice(0, limit).map(copy), more: all.length > limit };
+    },
+    async create(note) {
+      if (notes.has(note.id)) throw Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' });
+      notes.set(note.id, copy(note));
+    },
+    async update(id, changes, at) {
+      const note = notes.get(id);
+      if (!note) return null;
+      Object.assign(note, changes, { updated: at });
+      return copy(note);
+    },
+    async remove(id) {
+      return notes.delete(id);
+    },
+  };
+}
+
+/** A Node request as the event a Lambda function URL sends (payload format 2.0). */
+export function toEvent(req, body) {
+  const url = new URL(req.url, 'http://localhost');
+  const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : v]));
+  return {
+    rawPath: url.pathname,
+    rawQueryString: url.search.slice(1),
+    headers,
+    cookies: headers.cookie ? headers.cookie.split(';').map((c) => c.trim()) : undefined,
+    requestContext: { http: { method: req.method, path: url.pathname } },
+    body: body.toString('base64'),
+    isBase64Encoded: true,
+  };
+}
+
+export function serve({ port = Number(process.env.PORT ?? 8787), code = process.env.NOTES_CODE ?? randomBytes(16).toString('hex'), version = process.env.APP_VERSION ?? 'v2' } = {}) {
+  const app = createApp({
+    env: { APP_VERSION: version, TEAM_NAME: process.env.TEAM_NAME ?? 'Our team' },
+    store: memoryStore(),
+    readTeamCode: async () => code,
+    local: true,
+  });
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 64 * 1024) req.destroy();
+      else chunks.push(c);
+    });
+    req.on('end', async () => {
+      const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});
+      res.writeHead(out.statusCode, { ...out.headers, ...(out.cookies ? { 'Set-Cookie': out.cookies } : {}) });
+      res.end(out.body);
+    });
+  });
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`Shared notes (${version}) is running on this computer, with notes kept in memory.`);
+    console.log(`  Open:      http://localhost:${port}/#join=${code}`);
+    console.log(`  Team code: ${code}`);
+  });
+  return server;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) serve();

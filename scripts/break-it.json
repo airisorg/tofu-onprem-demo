@@ -1,0 +1,274 @@
+[
+ {
+  "name": "sham: a comment in the server",
+  "harmless": true,
+  "file": "app/server.js",
+  "from": "/** Compares two strings in constant time. */",
+  "to": "/** Compares two strings in constant time. (sham) */"
+ },
+ {
+  "name": "sham: a comment in the template",
+  "harmless": true,
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "// The code the team types into the page.",
+  "to": "// (sham) The code the team types into the page."
+ },
+ {
+  "name": "session cookie without HttpOnly",
+  "file": "app/server.js",
+  "from": "const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; ",
+  "to": "const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; "
+ },
+ {
+  "name": "session cookie SameSite=Lax",
+  "file": "app/server.js",
+  "from": "86400}; HttpOnly; SameSite=Strict${local",
+  "to": "86400}; HttpOnly; SameSite=Lax${local"
+ },
+ {
+  "name": "session cookie without Secure",
+  "file": "app/server.js",
+  "from": "SameSite=Strict${local ? '' : '; Secure'}`;\n    return",
+  "to": "SameSite=Strict`;\n    return"
+ },
+ {
+  "name": "cookie name without __Host-",
+  "file": "app/server.js",
+  "from": "local ? 'notes_session' : '__Host-notes_session'",
+  "to": "local ? 'notes_session' : 'notes_session'"
+ },
+ {
+  "name": "routes skip the sign-in check",
+  "file": "app/server.js",
+  "from": "if (route.opts.auth && !(await signedIn(request)))",
+  "to": "if (false && route.opts.auth && !(await signedIn(request)))"
+ },
+ {
+  "name": "export open without sign-in",
+  "file": "app/server.js",
+  "from": "body: markdown({ team, notes, at: now() }),\n      };\n    }, { auth: true }],",
+  "to": "body: markdown({ team, notes, at: now() }),\n      };\n    }],"
+ },
+ {
+  "name": "invite open without sign-in",
+  "file": "app/server.js",
+  "from": "json(200, { code: await teamCode(r.trace) }), { auth: true }],",
+  "to": "json(200, { code: await teamCode(r.trace) })],"
+ },
+ {
+  "name": "old sessions never expire",
+  "file": "app/server.js",
+  "from": "now() - issuedMs > SESSION_DAYS * 86_400_000",
+  "to": "false"
+ },
+ {
+  "name": "sessions from the future accepted",
+  "file": "app/server.js",
+  "from": "issuedMs > now() + 60_000 || ",
+  "to": ""
+ },
+ {
+  "name": "session MAC not checked",
+  "file": "app/server.js",
+  "from": "return withCode(request.trace, (c) => same(sign(c, m[1]), m[2]));",
+  "to": "return true;"
+ },
+ {
+  "name": "any code signs in",
+  "file": "app/server.js",
+  "from": "await withCode(r.trace, (c) => same(given.trim(), c))",
+  "to": "true"
+ },
+ {
+  "name": "a short team code allowed",
+  "file": "app/server.js",
+  "from": "if (value.length < MIN_CODE_LENGTH) {",
+  "to": "if (false) {"
+ },
+ {
+  "name": "a rotated code never re-read",
+  "file": "app/server.js",
+  "from": "return check(await teamCode(trace, { fresh: true }));",
+  "to": "return false;"
+ },
+ {
+  "name": "re-read on every failure",
+  "file": "app/server.js",
+  "from": "if (now() - codeReadAt < REREAD_MS) return false;",
+  "to": ""
+ },
+ {
+  "name": "Sec-Fetch-Site ignored",
+  "file": "app/server.js",
+  "from": "if (site && site !== 'same-origin') throw",
+  "to": "if (false) throw"
+ },
+ {
+  "name": "Origin ignored",
+  "file": "app/server.js",
+  "from": "if (host !== h.host) throw",
+  "to": "if (false) throw"
+ },
+ {
+  "name": "no body size limit",
+  "file": "app/server.js",
+  "from": "if (Buffer.byteLength(text) > MAX_BODY_BYTES)",
+  "to": "if (false)"
+ },
+ {
+  "name": "no note length limit",
+  "file": "app/server.js",
+  "from": "if ([...value].length > MAX_TEXT)",
+  "to": "if (false)"
+ },
+ {
+  "name": "no name length limit",
+  "file": "app/server.js",
+  "from": "if ([...value].length > MAX_AUTHOR)",
+  "to": "if (false)"
+ },
+ {
+  "name": "unknown fields accepted",
+  "file": "app/server.js",
+  "from": "if (!Object.hasOwn(types, key)) throw new Refusal(400, `Unknown field: ${key.slice(0, 40)}.`);",
+  "to": ""
+ },
+ {
+  "name": "field types not checked",
+  "file": "app/server.js",
+  "from": "if (typeof value !== types[key]) throw new Refusal(400, `${key} must be a ${types[key]}.`);",
+  "to": ""
+ },
+ {
+  "name": "control characters kept",
+  "file": "app/server.js",
+  "from": ".replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '')",
+  "to": ""
+ },
+ {
+  "name": "CSP allows inline script",
+  "file": "app/server.js",
+  "from": "`script-src ${hash(js)}`,",
+  "to": "\"script-src 'unsafe-inline'\","
+ },
+ {
+  "name": "CSP lets other sites frame the page",
+  "file": "app/server.js",
+  "from": "\"frame-ancestors 'none'\",",
+  "to": ""
+ },
+ {
+  "name": "nosniff dropped",
+  "file": "app/server.js",
+  "from": "'X-Content-Type-Options': 'nosniff',",
+  "to": ""
+ },
+ {
+  "name": "the log carries the request body",
+  "file": "app/server.js",
+  "from": "    log({\n      route: out.route,",
+  "to": "    log({\n      body: request.event?.body,\n      route: out.route,"
+ },
+ {
+  "name": "throttling answered as a server error",
+  "file": "app/server.js",
+  "from": "if (isThrottle(err)) return",
+  "to": "if (false) return"
+ },
+ {
+  "name": "an update can recreate a deleted note",
+  "file": "app/server.js",
+  "from": "          ConditionExpression: 'attribute_exists(sk)',",
+  "to": ""
+ },
+ {
+  "name": "a new note can overwrite another",
+  "file": "app/server.js",
+  "from": "ConditionExpression: 'attribute_not_exists(sk)',",
+  "to": ""
+ },
+ {
+  "name": "notes read eventually consistent",
+  "file": "app/server.js",
+  "from": "ConsistentRead: true,",
+  "to": "ConsistentRead: false,"
+ },
+ {
+  "name": "status reader without external id",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "            Condition: { StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') } },",
+  "to": ""
+ },
+ {
+  "name": "status reader reads every stack",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "Resource: ref('AWS::StackId'),",
+  "to": "Resource: '*',"
+ },
+ {
+  "name": "app may read any secret",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "Action: 'secretsmanager:GetSecretValue', Resource: ref('TeamCodeSecret') }",
+  "to": "Action: 'secretsmanager:GetSecretValue', Resource: '*' }"
+ },
+ {
+  "name": "table read cap raised",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "export const MAX_READS = 25;",
+  "to": "export const MAX_READS = 2500;"
+ },
+ {
+  "name": "no concurrency cap",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "ReservedConcurrentExecutions: { 'Fn::If': ['CapRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
+  "to": ""
+ },
+ {
+  "name": "template accepts a cap of 100",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "export const MAX_CONCURRENCY = 10;",
+  "to": "export const MAX_CONCURRENCY = 100;"
+ },
+ {
+  "name": "Lambda report lines logged",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "SystemLogLevel: 'WARN'",
+  "to": "SystemLogLevel: 'INFO'"
+ },
+ {
+  "name": "backups off",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "PointInTimeRecoveryEnabled: true",
+  "to": "PointInTimeRecoveryEnabled: false"
+ },
+ {
+  "name": "a release to a public bucket",
+  "file": "deploy/cloudformation/release.mjs",
+  "from": ".every((k) => block[k] === true)",
+  "to": ".some((k) => block[k] === true)"
+ },
+ {
+  "name": "a cheaper ceiling than the calculation",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"usd_per_month\": 82.01",
+  "to": "\"usd_per_month\": 8.01"
+ },
+ {
+  "name": "a Nuon ceiling that leaves out the installer",
+  "file": "tofu/onboarding.nuon.json",
+  "from": "\"usd_per_month\": 146.36",
+  "to": "\"usd_per_month\": 82.41"
+ },
+ {
+  "name": "an update that resets a setting",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ",
+  "to": ""
+ },
+ {
+  "name": "a real-looking account in the onboarding file",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"aws_accounts\": [\"123456789012\"]",
+  "to": "\"aws_accounts\": [\"210987654321\"]"
+ }
+]

@@ -1,0 +1,93 @@
+{
+  "onboarding": 1,
+  "vendor": { "name": "Tofu test vendor", "support_email": "support@example.com", "aws_accounts": ["123456789012"] },
+  "app": {
+    "name": "Shared notes",
+    "summary": "A notes page for your team. It runs in your own AWS account, and your notes stay there.",
+    "setup_minutes": 2
+  },
+  "engine": "cloudformation",
+  "outputs": [
+    { "name": "AppUrl", "type": "https-url", "label": "Notes page" },
+    { "name": "TeamCodeSecretArn", "type": "aws-arn", "label": "Team code secret" }
+  ],
+  "steps": [
+    {
+      "kind": "text",
+      "title": "How this works",
+      "body": "Your AWS admin creates one CloudFormation stack, and AWS builds Shared notes from it: a web page, its API and a table for the notes. Tofu test vendor can read the stack's setup status and nothing else. Deleting the stack removes everything, that access included.",
+      "when": ["awaiting-aws-admin"]
+    },
+    {
+      "kind": "settings",
+      "title": "Choose your settings",
+      "body": "You can change these later by updating the stack.",
+      "fields": [
+        { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
+        { "param": "MaxConcurrentRequests", "label": "Most requests at once", "help": "3 is plenty for a team of about 100. Choose 0 only if AWS refuses the cap, as new AWS accounts do: your account's own limit then applies, and the most it can cost in a new account is $219.98 a month.", "default": "3", "choices": ["3", "0"] }
+      ]
+    },
+    {
+      "kind": "permissions",
+      "title": "Check what the stack may do",
+      "body": "Each role the stack creates, who can use it, and what it may do. The notes page's web address is open to anyone; your team code keeps the notes private."
+    },
+    {
+      "kind": "launch",
+      "title": "Create the stack in AWS",
+      "body": "AWS opens with everything filled in. Check the box about IAM resources with custom names, then choose Create stack. This page shows the progress.",
+      "button": "Create stack in AWS"
+    },
+    {
+      "kind": "use",
+      "title": "Use Shared notes",
+      "body": "Open the notes page and enter your team code, which is in your account's Secrets Manager. In the notes page, Invite copies a link that lets a colleague in without the code.",
+      "items": [
+        { "kind": "link", "label": "Open the notes page", "href": "{{AppUrl}}" },
+        { "kind": "console", "label": "Find the team code in Secrets Manager", "resource_type": "AWS::SecretsManager::Secret", "id": "{{TeamCodeSecretArn}}" },
+        { "kind": "command", "label": "Read the team code with the AWS CLI", "run": "aws secretsmanager get-secret-value --region {{region}} --secret-id {{TeamCodeSecretArn}} --query SecretString --output text" }
+      ]
+    },
+    {
+      "kind": "resources",
+      "title": "What runs in your account",
+      "body": "Each part links to its page in your AWS console."
+    },
+    {
+      "kind": "updates",
+      "title": "Updates",
+      "body": "A new version shows here with its own permission check, and nothing changes until your AWS admin applies it. Your team keeps using the current version during the update. If the update fails, AWS puts the current version back.",
+      "items": [
+        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "command", "label": "Apply the new version with the AWS CLI", "run": "aws cloudformation update-stack --region {{region}} --stack-name {{stack_name}} --template-url '{{offer_template_url}}' --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=TeamName,UsePreviousValue=true ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ParameterKey=TofuStatusExternalId,UsePreviousValue=true" }
+      ]
+    },
+    {
+      "kind": "team",
+      "title": "Who can see this page",
+      "body": "Tofu test vendor chooses who at your company can sign in here. Only your AWS admin sees the setup steps."
+    },
+    {
+      "kind": "removal",
+      "title": "Remove it",
+      "body": "First export your notes: Export in the notes page saves them all as one file. Then delete the stack. AWS removes everything it made, your notes included, and keeps one backup of the table in your account for 35 days before deleting it too. Tofu test vendor's read access goes last.",
+      "items": [
+        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
+        { "kind": "command", "label": "Delete it with the AWS CLI", "run": "aws cloudformation delete-stack --region {{region}} --stack-name {{stack_name}}" }
+      ]
+    },
+    {
+      "kind": "cost",
+      "title": "Your AWS cost",
+      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.45 a month. Limits on requests and on the table cap the rest.",
+      "lines": [
+        { "label": "Team code (Secrets Manager)", "usd_per_month": 0.41, "note": "$0.40 a month for the secret, plus $0.05 per 10,000 reads of it." },
+        { "label": "Notes page and API (Lambda)", "usd_per_month": 0.01, "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month." },
+        { "label": "Notes table (DynamoDB)", "usd_per_month": 0.02, "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups." },
+        { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." }
+      ],
+      "ceiling": { "label": "Most it can cost: every part used non-stop at its limit all month (3 requests at once)", "usd_per_month": 82.01 },
+      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates."
+    }
+  ]
+}

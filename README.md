@@ -1,0 +1,122 @@
+# Shared notes
+
+A notes page for a team, which each customer runs in their own AWS account. The notes never leave that account.
+
+This repo is the sample vendor in Tofu's on-prem demo. A software vendor keeps the way it
+already ships (here, a CloudFormation template or a Nuon setup). Tofu gives the vendor's customers one page to review
+it, create it in their own AWS account with one click, take updates and remove it. Everything the vendor writes is in
+this repo. Tofu's own code is not.
+
+![Shared notes, running on this computer](docs/notes.png)
+
+## Try it on your computer
+
+```sh
+npm start
+```
+
+You need Node.js 22 or newer. You don't need an AWS account or `npm install`, because the app has no dependencies.
+It prints an invite link: open it, and you are signed in. Your notes are kept in memory until you stop it.
+
+The page can write, edit, pin, search and delete notes. **Export** saves every note as one Markdown file, and
+**Invite** copies a link that lets a colleague in without typing the team code. The **Running in your AWS account**
+panel shows the account, Region and table the notes live in, and how long each request took.
+
+## What's here
+
+| Folder | What it holds |
+|---|---|
+| `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), a local server with an in-memory store (`local.mjs`), and tests |
+| `deploy/cloudformation/` | The template's source (`template.mjs`), the built `template.json`, and `release.mjs`, which uploads a release |
+| `deploy/nuon/` | Nuon's app config (`app.json`), the same app as a Terraform module (`terraform/`), and the vendor's Nuon commands |
+| `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
+| `tofu/` | The onboarding files: what the customer's page in Tofu shows, for each way of shipping |
+| `scripts/` | `break-it`: breaks each safety rule on purpose and checks that a test fails |
+
+## How a customer gets it
+
+**With CloudFormation** (about 1 to 2 minutes). The customer's AWS admin creates one stack, which makes nine parts:
+
+- the notes table (DynamoDB);
+- the team code, a random 32-character secret in Secrets Manager;
+- the app (Lambda), its role, its log group and its web address (a Lambda function URL with two permissions);
+- a role that lets the vendor read **this stack's setup status, and nothing else**.
+
+The vendor's role can use the read-only role only with an external id that is unique to that customer. The stack
+makes that role first and deletes it last, so the vendor can show the whole setup and the whole removal, and loses
+access when nothing is left.
+
+The customer chooses two settings: the team name, and the most requests the app answers at once (3, or 0 for no
+cap of its own; see *Cost*). `TofuStatusExternalId` is filled in by the setup link.
+
+**With Nuon** (about 25 minutes). The customer's admin creates Nuon's setup stack. It starts an installer machine
+in their account, which builds the same app from `deploy/nuon/terraform` and later applies the vendor's updates. The
+installer machine and its network run all the time, so this path costs more (see *Cost*).
+
+**Releases.** `template.mjs` builds three releases for the demo:
+
+- v1, the first release;
+- v2, which adds search with the same parts and permissions;
+- v3, broken on purpose: it refers to a part that doesn't exist, so AWS stops the update and puts v2 back.
+
+## How it's onboarded to Tofu
+
+`tofu/onboarding.cloudformation.json` and `tofu/onboarding.nuon.json` describe the customer's page in Tofu:
+
+- the steps, the settings and the permission check;
+- what runs in the account;
+- how to update and how to remove it;
+- the costs.
+
+The vendor's coding agent writes them by following Tofu's instructions, and Tofu checks them when the vendor
+connects this repo. Tests here check what only this repo knows. Each setting must be a real template parameter. An
+update must keep every setting the customer chose. Each price must be the one `deploy/cost.mjs` works out.
+
+A release goes to the vendor's own S3 bucket, which must be private and keep versions:
+
+```sh
+npm run release -- v2 --bucket <your bucket> --connector-role <the status job's role ARN>
+```
+
+Tofu's status job finds the new release there and offers it on each customer's page. Nothing changes in a customer's
+account until that customer's AWS admin applies it.
+
+## Cost
+
+Prices for US East (Ohio), read 2026-11-27. Run `npm run cost` to see the sums.
+
+| | A month |
+|---|---|
+| A team of 20, about 100 requests a person each workday | about $0.45 (mostly the secret) |
+| The most it can cost: every part used non-stop at its limit, 3 requests at once | $82.01 |
+| The same with no cap of its own, in a new AWS account (10 at once) | $219.98 |
+| Nuon adds, always on: installer machine, network exit, its public address | $63.95 |
+
+Lambda answers at most 10 requests a second for each request it may run at once, so the cap bounds the bill. AWS
+refuses a cap in new accounts, whose limit is 10 at once; choose 0 there. The table is also capped, at 25 reads and
+5 writes a second.
+
+## Safety
+
+- **Sign-in:** the team code is generated in the customer's Secrets Manager; nobody outside the account sees it.
+  After the code, the browser gets a session cookie that scripts can't read (`HttpOnly`), that is sent only over
+  HTTPS (`Secure`) and only by this page (`SameSite=Strict`). Changing the team code signs everyone out within
+  5 minutes.
+- **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
+  must come from the page itself. Every input has a size limit, and unknown fields are refused.
+- **Permissions:** the app may read its own secret and write its own table and logs, nothing more. The vendor may
+  read this stack's setup status, nothing more.
+- **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
+  point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
+
+`npm test` runs the tests. `npm run prove` breaks each of 45 rules above on purpose, one at a time, in a copy of
+this repo, and checks that a test fails each time. It takes about a minute.
+
+## Samples only
+
+The AWS account numbers here (`123456789012`, `111122223333`, `210987654321`) are samples from AWS's documentation
+or made up for tests, and the addresses use `example.com`. The repo holds no real account, address or key.
+
+## License
+
+[Apache-2.0](LICENSE)

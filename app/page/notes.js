@@ -1,0 +1,511 @@
+// The notes page: sign in, then list, add, edit, pin, delete, search (v2) and export notes. It talks only to its own
+// server (/api/...), builds every element with textContent, and keeps nothing secret: the session cookie is HttpOnly,
+// so this script never sees it, and an invite link's code is taken out of the address before anything else runs.
+(() => {
+  'use strict';
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const NAME_KEY = 'shared-notes:name';
+  const REFRESH_MS = 30_000;
+  const MAX_TEXT = 4000;
+
+  const state = { notes: [], more: false, session: null, query: '', busy: new Set(), trace: [] };
+
+  // ---- Talking to the server ---------------------------------------------------------------------------------------
+
+  class Problem extends Error {
+    constructor(status, message) { super(message); this.status = status; }
+  }
+
+  // What each request does, in words, for the panel's list of recent requests.
+  function describe(method, path, body) {
+    if (path === '/api/session') return { POST: 'Sign in', DELETE: 'Sign out', GET: 'Check sign-in' }[method];
+    if (path === '/api/notes') return method === 'POST' ? 'Add a note' : 'Load notes';
+    if (path.startsWith('/api/notes/')) {
+      if (method === 'DELETE') return 'Delete a note';
+      return body && 'pinned' in body ? (body.pinned ? 'Pin a note' : 'Unpin a note') : 'Edit a note';
+    }
+    return { '/api/where': 'Read where it runs', '/api/invite': 'Make an invite link', '/api/export': 'Export notes' }[path] ?? path;
+  }
+
+  async function api(method, path, body, { as = 'json' } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+      const started = performance.now();
+      let res;
+      try {
+        res = await fetch(path, {
+          method,
+          headers: body ? { 'Content-Type': 'application/json' } : {},
+          body: body ? JSON.stringify(body) : undefined,
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+      } catch {
+        throw new Problem(0, "Can't reach your notes. Check your connection, then try again.");
+      }
+      record(describe(method, path, body), res, performance.now() - started);
+      // Busy (AWS throttled a request): wait a moment and try again, twice at most.
+      if ((res.status === 429 || res.status === 503) && attempt < 2) {
+        await sleep(400 * 3 ** attempt);
+        continue;
+      }
+      if (res.status === 204) return null;
+      if (res.ok) return as === 'text' ? res.text() : res.json();
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 && path !== '/api/session') showSignIn('Your session ended. Enter the team code again.');
+      throw new Problem(res.status, data?.error ?? 'Something went wrong. Try again.');
+    }
+  }
+
+  // ---- Recent requests (the AWS panel) ------------------------------------------------------------------------------
+
+  function record(what, res, roundTripMs) {
+    const timing = {};
+    for (const part of (res.headers.get('Server-Timing') ?? '').split(',')) {
+      const m = /^\s*([a-z]+);dur=([0-9.]+)/.exec(part);
+      if (m) timing[m[1]] = Number(m[2]);
+    }
+    const server = Object.values(timing).reduce((a, b) => a + b, 0);
+    state.trace.unshift({ what, status: res.status, timing, server, roundTripMs, at: new Date() });
+    state.trace.length = Math.min(state.trace.length, 8);
+    renderTrace();
+  }
+
+  function renderTrace() {
+    const list = $('[data-trace]');
+    list.replaceChildren(...state.trace.map((t, i) => {
+      const parts = [];
+      if (t.timing.dynamodb !== undefined) parts.push(`DynamoDB ${ms(t.timing.dynamodb)}`);
+      if (t.timing.secret !== undefined) parts.push(`Secrets Manager ${ms(t.timing.secret)}`);
+      if (t.timing.app !== undefined) parts.push(`server ${ms(t.server)}`);
+      // The first check on a fresh browser answers 401: an expected "not signed in yet", not a failure.
+      const signedOut = t.what === 'Check sign-in' && t.status === 401;
+      if (signedOut) parts.unshift('not signed in yet');
+      const li = el('li', { class: `${t.status >= 400 && !signedOut ? 'bad' : ''} ${i === 0 ? 'fresh' : ''}`.trim() },
+        el('b', {}, t.what),
+        el('span', { class: 'ms', title: 'Round trip from this browser' }, ms(t.roundTripMs)),
+        el('small', {}, `${t.status} · ${parts.join(' · ') || 'no server timing'}`));
+      return li;
+    }));
+    setTimeout(() => $('.fresh', list)?.classList.remove('fresh'), 50);
+  }
+
+  const ms = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)} ms`;
+
+  // ---- Building elements --------------------------------------------------------------------------------------------
+
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) if (v !== '' && v !== undefined && v !== null) node.setAttribute(k, v);
+    node.append(...children.filter((c) => c !== null && c !== undefined));
+    return node;
+  }
+
+  /** Text with each match of the search wrapped in <mark>, as text nodes: nothing in a note is read as HTML. */
+  function highlighted(text, query) {
+    const lower = text.toLowerCase();
+    // A few letters change length when lowercased; then the places would not line up, so nothing is marked.
+    if (!query || lower.length !== text.length) return [document.createTextNode(text)];
+    const out = [];
+    let at = 0;
+    for (let i = lower.indexOf(query); i !== -1; i = lower.indexOf(query, at)) {
+      out.push(document.createTextNode(text.slice(at, i)), el('mark', {}, text.slice(i, i + query.length)));
+      at = i + query.length;
+    }
+    out.push(document.createTextNode(text.slice(at)));
+    return out;
+  }
+
+  function when(iso) {
+    const d = new Date(iso);
+    const s = (Date.now() - d.getTime()) / 1000;
+    if (s < 45) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    const sameYear = d.getFullYear() === new Date().getFullYear();
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  }
+
+  // ---- Views --------------------------------------------------------------------------------------------------------
+
+  function show(view) {
+    for (const v of $$('[data-view]')) v.hidden = v.dataset.view !== view;
+  }
+
+  function showSignIn(message = '') {
+    state.session = null;
+    show('signin');
+    const err = $('[data-error="signin"]');
+    err.textContent = message;
+    err.hidden = !message;
+    $('[data-form="signin"] input').focus();
+  }
+
+  async function showNotes() {
+    show('notes');
+    const s = state.session;
+    $('[data-team]').textContent = s.team;
+    document.title = `${s.team} · Shared notes`;
+    $('[data-version]').textContent = s.version;
+    $('[data-feature="search"]').hidden = !s.features.search;
+    try { $('[data-form="compose"] [name="author"]').value = localStorage.getItem(NAME_KEY) ?? ''; } catch { /* storage off */ }
+    await Promise.all([loadNotes(), loadWhere()]);
+  }
+
+  function banner(message) {
+    const b = $('[data-banner]');
+    b.textContent = message;
+    b.hidden = !message;
+  }
+
+  // ---- Notes --------------------------------------------------------------------------------------------------------
+
+  async function loadNotes({ quiet = false } = {}) {
+    try {
+      const data = await api('GET', '/api/notes');
+      state.notes = data.notes;
+      state.more = data.more;
+      banner('');
+      render();
+    } catch (err) {
+      if (!quiet && err.status !== 401) banner(err.message);
+    }
+  }
+
+  // A refresh never redraws over a note someone is editing or about to delete.
+  const editingNow = () => $('.note [data-edit-text], .note .confirm-row') !== null;
+
+  function render() {
+    const q = state.query.trim().toLowerCase();
+    const matches = (n) => !q || n.text.toLowerCase().includes(q) || n.author.toLowerCase().includes(q);
+    const shownNotes = state.notes.filter(matches);
+    const pinned = shownNotes.filter((n) => n.pinned);
+    const rest = shownNotes.filter((n) => !n.pinned);
+
+    $('[data-list="pinned"]').replaceChildren(...pinned.map((n) => noteItem(n, q)));
+    $('[data-list="all"]').replaceChildren(...rest.map((n) => noteItem(n, q)));
+    $('[data-group="pinned"]').hidden = pinned.length === 0;
+    $('[data-group="all"]').hidden = rest.length === 0;
+    $('[data-group-title]').textContent = pinned.length ? 'Other notes' : 'Notes';
+    $('[data-empty]').hidden = state.notes.length > 0;
+    $('[data-more]').hidden = !state.more;
+    const found = $('[data-found]');
+    found.hidden = !q;
+    found.textContent = q ? (shownNotes.length ? `${shownNotes.length} of ${state.notes.length} notes match.` : 'No notes match your search.') : '';
+  }
+
+  function noteItem(note, q) {
+    const item = $('template[data-template="note"]').content.firstElementChild.cloneNode(true);
+    item.dataset.id = note.id;
+    item.classList.toggle('pinned', note.pinned);
+    $('[data-text]', item).replaceChildren(...highlighted(note.text, q));
+    $('[data-author]', item).replaceChildren(...highlighted(note.author || 'No name', q));
+    const time = $('[data-time]', item);
+    time.dateTime = note.created;
+    time.textContent = when(note.created);
+    time.title = new Date(note.created).toLocaleString();
+    const edited = $('[data-edited]', item);
+    edited.hidden = note.updated === note.created || note.updated.slice(0, 19) === note.created.slice(0, 19);
+    edited.title = `Edited ${new Date(note.updated).toLocaleString()}`;
+    $('[data-pin-label]', item).textContent = note.pinned ? 'Unpin' : 'Pin';
+    for (const b of $$('button.icon', item)) b.setAttribute('aria-label', `${b.textContent.trim()} note`);
+    return item;
+  }
+
+  const noteOf = (id) => state.notes.find((n) => n.id === id);
+  const replaceNote = (note) => { state.notes = state.notes.map((n) => (n.id === note.id ? note : n)); };
+
+  async function addNote(form) {
+    const text = form.text.value.trim();
+    const author = form.author.value.trim();
+    if (!text) return form.text.focus();
+    if ([...text].length > MAX_TEXT) return banner(`A note can be at most ${MAX_TEXT} characters.`);
+    try { localStorage.setItem(NAME_KEY, author); } catch { /* storage off */ }
+    const button = $('button[type="submit"]', form);
+    button.disabled = true;
+    try {
+      const { note } = await api('POST', '/api/notes', { text, author });
+      state.notes = [note, ...state.notes];
+      form.text.value = '';
+      updateCount();
+      banner('');
+      render();
+    } catch (err) {
+      banner(err.message);
+    } finally {
+      button.disabled = false;
+      form.text.focus();
+    }
+  }
+
+  async function togglePin(id) {
+    const note = noteOf(id);
+    if (!note) return;
+    try {
+      const { note: saved } = await api('PATCH', `/api/notes/${id}`, { pinned: !note.pinned });
+      replaceNote(saved);
+      render();
+    } catch (err) {
+      gone(err, id);
+    }
+  }
+
+  function startEdit(item) {
+    const note = noteOf(item.dataset.id);
+    if (!note) return;
+    const area = el('textarea', { 'data-edit-text': '', 'aria-label': 'Note text', maxlength: String(MAX_TEXT) });
+    area.value = note.text;
+    const save = el('button', { type: 'button', class: 'primary', 'data-act': 'save' }, 'Save');
+    const cancel = el('button', { type: 'button', class: 'ghost', 'data-act': 'cancel' }, 'Cancel');
+    $('[data-text]', item).replaceWith(area);
+    $('.note-foot', item).replaceWith(el('div', { class: 'edit-row' }, save, cancel));
+    area.focus();
+    area.setSelectionRange(area.value.length, area.value.length);
+  }
+
+  async function saveEdit(item) {
+    const area = $('[data-edit-text]', item);
+    const text = area.value.trim();
+    if (!text) return area.focus();
+    const note = noteOf(item.dataset.id);
+    if (note && text === note.text) return render();
+    try {
+      const { note: saved } = await api('PATCH', `/api/notes/${item.dataset.id}`, { text });
+      replaceNote(saved);
+      render();
+    } catch (err) {
+      gone(err, item.dataset.id) || banner(err.message);
+    }
+  }
+
+  function confirmDelete(item) {
+    const yes = el('button', { type: 'button', class: 'danger', 'data-act': 'confirm-delete' }, 'Delete');
+    const no = el('button', { type: 'button', class: 'ghost', 'data-act': 'cancel' }, 'Cancel');
+    $('.note-foot', item).replaceWith(el('div', { class: 'confirm-row' }, el('p', {}, 'Delete this note for everyone?'), yes, no));
+    no.focus();
+  }
+
+  async function deleteNote(item) {
+    const id = item.dataset.id;
+    item.classList.add('leaving');
+    try {
+      await api('DELETE', `/api/notes/${id}`);
+      state.notes = state.notes.filter((n) => n.id !== id);
+      render();
+    } catch (err) {
+      item.classList.remove('leaving');
+      gone(err, id) || banner(err.message);
+    }
+  }
+
+  /** A note someone else deleted: drop it here too, and say so. */
+  function gone(err, id) {
+    if (err.status !== 404) {
+      banner(err.message);
+      return false;
+    }
+    state.notes = state.notes.filter((n) => n.id !== id);
+    render();
+    banner('That note was deleted by someone else.');
+    return true;
+  }
+
+  function updateCount() {
+    const area = $('[data-form="compose"] textarea');
+    const n = [...area.value].length;
+    const count = $('[data-count]');
+    count.hidden = n < MAX_TEXT - 400;
+    count.textContent = `${n.toLocaleString()} / ${MAX_TEXT.toLocaleString()}`;
+    count.classList.toggle('over', n > MAX_TEXT);
+  }
+
+  // ---- Where it runs ------------------------------------------------------------------------------------------------
+
+  const consoleUrl = (region, path) => `https://${region}.console.aws.amazon.com/${path}`;
+
+  async function loadWhere() {
+    let w;
+    try { w = await api('GET', '/api/where'); } catch { return; }
+    const facts = $('[data-where]');
+    const row = (label, value, small, link) => [
+      el('dt', {}, label),
+      el('dd', {}, el('span', { class: 'mono' }, value || '—'), small ? el('small', {}, small) : null,
+        link ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, 'Open in AWS', el('span', { class: 'visually-hidden' }, ` (${label})`)) : null),
+    ];
+    if (w.local) {
+      $('[data-where-lead]').textContent = 'This copy runs on your own computer, with notes kept in memory. In AWS, this panel shows your account, Region, table and function.';
+      facts.replaceChildren(...row('Where', 'This computer'), ...row('Version', w.version));
+      return;
+    }
+    const ok = (re, v) => (re.test(v ?? '') ? v : '');
+    const region = ok(/^[a-z]{2}(-[a-z]+)+-\d$/, w.region);
+    const table = ok(/^[A-Za-z0-9_.-]{3,255}$/, w.table);
+    const fn = ok(/^[A-Za-z0-9_-]{1,64}$/, w.function);
+    const secret = ok(/^[A-Za-z0-9/_+=.@-]{1,512}$/, w.secret);
+    const enc = encodeURIComponent;
+    facts.replaceChildren(
+      ...row('Account', ok(/^\d{12}$/, w.account), 'Your AWS account'),
+      ...row('Region', region, w.regionName),
+      ...row('Notes', table, 'DynamoDB table', region && table ? consoleUrl(region, `dynamodbv2/home?region=${region}#item-explorer?table=${enc(table)}`) : null),
+      ...row('App', fn, 'Lambda function', region && fn ? consoleUrl(region, `lambda/home?region=${region}#/functions/${enc(fn)}`) : null),
+      ...row('Team code', secret, 'Secrets Manager', region && secret ? consoleUrl(region, `secretsmanager/secret?name=${enc(secret)}&region=${region}`) : null),
+      ...row('Version', w.version),
+    );
+    for (const a of $$('a', facts)) a.prepend(svgUse('i-out'));
+  }
+
+  function svgUse(id) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `#${id}`);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(use);
+    return svg;
+  }
+
+  // ---- Invite, export, sign in and out ------------------------------------------------------------------------------
+
+  async function openInvite() {
+    const dialog = $('[data-dialog="invite"]');
+    const input = $('[data-invite-link]', dialog);
+    input.value = '';
+    dialog.showModal();
+    try {
+      const { code } = await api('GET', '/api/invite');
+      input.value = `${location.origin}/#join=${encodeURIComponent(code)}`;
+      input.select();
+    } catch (err) {
+      input.value = err.message;
+    }
+  }
+
+  async function copyInvite(button) {
+    const input = $('[data-invite-link]');
+    try {
+      await navigator.clipboard.writeText(input.value);
+      button.textContent = 'Copied';
+    } catch {
+      input.select();
+      button.textContent = 'Press ⌘C to copy';
+    }
+    setTimeout(() => { button.textContent = 'Copy link'; }, 2500);
+  }
+
+  async function exportNotes() {
+    try {
+      const text = await api('GET', '/api/export', null, { as: 'text' });
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
+      const day = new Date().toISOString().slice(0, 10);
+      const a = el('a', { href: url, download: `shared-notes-${day}.md` });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      banner(err.message);
+    }
+  }
+
+  async function signIn(code, { fromLink = false } = {}) {
+    try {
+      await api('POST', '/api/session', { code });
+      state.session = await api('GET', '/api/session');
+      await showNotes();
+    } catch (err) {
+      showSignIn(fromLink && err.status === 401 ? "That invite link doesn't work any more. Ask a colleague for a new one." : err.message);
+    }
+  }
+
+  // ---- Wiring -------------------------------------------------------------------------------------------------------
+
+  $('[data-form="signin"]').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = e.target.code.value.trim();
+    if (code) signIn(code);
+  });
+
+  $('[data-form="compose"]').addEventListener('submit', (e) => {
+    e.preventDefault();
+    addNote(e.target);
+  });
+  $('[data-form="compose"] textarea').addEventListener('input', updateCount);
+
+  document.addEventListener('keydown', (e) => {
+    const area = e.target.closest?.('textarea');
+    if (area && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (area.form?.dataset.form === 'compose') addNote(area.form);
+      else if (area.matches('[data-edit-text]')) saveEdit(area.closest('.note'));
+    } else if (area?.matches('[data-edit-text]') && e.key === 'Escape') {
+      render();
+    } else if (e.key === '/' && !e.target.closest('input, textarea') && state.session?.features.search) {
+      e.preventDefault();
+      $('[data-search]').focus();
+    }
+  });
+
+  $('[data-search]').addEventListener('input', (e) => {
+    state.query = e.target.value.slice(0, 200);
+    render();
+  });
+
+  document.addEventListener('click', (e) => {
+    const button = e.target.closest('button[data-act]');
+    if (!button) return;
+    const item = button.closest('.note');
+    const act = button.dataset.act;
+    if (act === 'pin') togglePin(item.dataset.id);
+    if (act === 'edit') startEdit(item);
+    if (act === 'save') saveEdit(item);
+    if (act === 'delete') confirmDelete(item);
+    if (act === 'confirm-delete') deleteNote(item);
+    if (act === 'cancel') render();
+  });
+
+  $('[data-open="invite"]').addEventListener('click', openInvite);
+  $('[data-copy]').addEventListener('click', (e) => copyInvite(e.currentTarget));
+  $('[data-export]').addEventListener('click', exportNotes);
+  $('[data-signout]').addEventListener('click', async () => {
+    try { await api('DELETE', '/api/session'); } catch { /* signed out either way */ }
+    state.notes = [];
+    showSignIn();
+  });
+
+  // Other people's notes arrive every 30 seconds while the page is open, and at once when it comes back into view.
+  setInterval(() => {
+    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });
+  }, REFRESH_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });
+  });
+
+  // ---- Start --------------------------------------------------------------------------------------------------------
+
+  // An invite link carries the team code after #join=. Take it out of the address first, so it is not left in the
+  // history or copied on with the page's address. Null when the address has no invite.
+  function takeInvite() {
+    const join = /^#join=(.+)$/.exec(location.hash);
+    if (!join) return null;
+    history.replaceState(null, '', location.pathname + location.search);
+    try { return decodeURIComponent(join[1]); } catch { return ''; } // a broken link: the sign-in says so
+  }
+
+  // An invite opened in a tab that already shows this page changes only the part after #, and the page stays loaded.
+  window.addEventListener('hashchange', () => {
+    const code = takeInvite();
+    if (code !== null) signIn(code, { fromLink: true });
+  });
+
+  (async () => {
+    const code = takeInvite();
+    if (code !== null) return signIn(code, { fromLink: true });
+    try {
+      state.session = await api('GET', '/api/session');
+      await showNotes();
+    } catch (err) {
+      showSignIn(err.status === 401 ? '' : err.message);
+    }
+  })();
+})();

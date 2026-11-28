@@ -1,0 +1,228 @@
+// What customers run: the CloudFormation template, the Terraform module Nuon runs, the bundled app both carry, and the
+// release script's bucket check. The template and the module must make the same app with the same limits.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
+import { bundle, lambdaZip } from '../app/bundle.mjs';
+import { memoryStore } from '../app/local.mjs';
+import { OUTPUTS } from './build.mjs';
+import { bucketProblems } from './cloudformation/release.mjs';
+import { BACKUP_DAYS, build, DEFAULT_CONCURRENCY, LATEST, MAX_CONCURRENCY, MAX_READS, MAX_WRITES, SAMPLE_CONNECTOR_ROLE_ARN, template, VERSIONS } from './cloudformation/template.mjs';
+import { appConfig } from './nuon/nuon.mjs';
+
+const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+const CONNECTOR = 'arn:aws:iam::111122223333:role/tofu-status-connector';
+
+test('the template has the nine parts, and every part waits for the status reader', () => {
+  const t = template({ version: 'v1', connectorRoleArn: CONNECTOR });
+  const types = Object.fromEntries(Object.entries(t.Resources).map(([id, r]) => [id, r.Type]));
+  assert.deepEqual(types, {
+    NotesTable: 'AWS::DynamoDB::Table',
+    TeamCodeSecret: 'AWS::SecretsManager::Secret',
+    AppLogGroup: 'AWS::Logs::LogGroup',
+    AppRole: 'AWS::IAM::Role',
+    AppFunction: 'AWS::Lambda::Function',
+    AppFunctionUrl: 'AWS::Lambda::Url',
+    AppFunctionUrlPublicAccess: 'AWS::Lambda::Permission',
+    AppFunctionUrlInvokeAccess: 'AWS::Lambda::Permission',
+    StatusReaderRole: 'AWS::IAM::Role',
+  });
+  for (const [id, r] of Object.entries(t.Resources)) {
+    if (id === 'StatusReaderRole') assert.equal(r.DependsOn, undefined);
+    else assert.ok(r.DependsOn.includes('StatusReaderRole'), id);
+  }
+  assert.deepEqual(t.Resources.AppFunction.DependsOn, ['StatusReaderRole', 'AppLogGroup']);
+});
+
+test('the vendor can only read this stack, only through its own role and the customer\'s external id', () => {
+  const reader = template({ version: 'v2', connectorRoleArn: CONNECTOR }).Resources.StatusReaderRole.Properties;
+  assert.deepEqual(reader.AssumeRolePolicyDocument.Statement, [{
+    Effect: 'Allow',
+    Principal: { AWS: CONNECTOR },
+    Action: 'sts:AssumeRole',
+    Condition: { StringEquals: { 'sts:ExternalId': { Ref: 'TofuStatusExternalId' } } },
+  }]);
+  assert.deepEqual(reader.Policies, [{
+    PolicyName: 'read-this-stack-only',
+    PolicyDocument: {
+      Version: '2012-10-17',
+      Statement: [{
+        Effect: 'Allow',
+        Action: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:DescribeStackResources', 'cloudformation:ListStackResources'],
+        Resource: { Ref: 'AWS::StackId' },
+      }],
+    },
+  }]);
+  assert.equal(reader.ManagedPolicyArns, undefined);
+  assert.deepEqual(reader.RoleName, { 'Fn::Sub': '${AWS::StackName}-tofu-status-reader' });
+});
+
+test('the app may touch only its own logs, table and team code', () => {
+  const role = template({ version: 'v2' }).Resources.AppRole.Properties;
+  assert.deepEqual(role.AssumeRolePolicyDocument.Statement, [{ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }]);
+  assert.equal(role.ManagedPolicyArns, undefined);
+  const statements = role.Policies.flatMap((p) => p.PolicyDocument.Statement);
+  assert.deepEqual(statements.map((s) => [s.Sid, s.Action, s.Resource]), [
+    ['OwnLogs', ['logs:CreateLogStream', 'logs:PutLogEvents'], { 'Fn::GetAtt': ['AppLogGroup', 'Arn'] }],
+    ['OwnTable', ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], { 'Fn::GetAtt': ['NotesTable', 'Arn'] }],
+    ['TeamCode', 'secretsmanager:GetSecretValue', { Ref: 'TeamCodeSecret' }],
+  ]);
+  assert.ok(statements.every((s) => s.Effect === 'Allow' && !JSON.stringify(s).includes('*')));
+});
+
+test('the table caps its reads and writes, keeps 35 days of backups, and says plainly that removal deletes it', () => {
+  const table = template({ version: 'v2' }).Resources.NotesTable;
+  assert.equal(table.DeletionPolicy, 'Delete');
+  assert.equal(table.UpdateReplacePolicy, 'Retain');
+  assert.equal(table.Properties.BillingMode, 'PAY_PER_REQUEST');
+  assert.deepEqual(table.Properties.OnDemandThroughput, { MaxReadRequestUnits: 25, MaxWriteRequestUnits: 5 });
+  assert.deepEqual(table.Properties.PointInTimeRecoverySpecification, { PointInTimeRecoveryEnabled: true, RecoveryPeriodInDays: 35 });
+  assert.equal(table.Properties.GlobalSecondaryIndexes, undefined, 'one key, no indexes to pay for');
+});
+
+test('the function runs the bundled app, at most 3 requests at once unless the customer sets 0, and logs one line a request', () => {
+  const t = template({ version: 'v2' });
+  const fn = t.Resources.AppFunction.Properties;
+  assert.equal(fn.Code.ZipFile, bundle());
+  assert.ok(Buffer.byteLength(fn.Code.ZipFile) < 4 * 1024 * 1024, 'CloudFormation takes inline code up to 4 MB');
+  assert.deepEqual(fn.ReservedConcurrentExecutions, { 'Fn::If': ['CapRequests', { Ref: 'MaxConcurrentRequests' }, { Ref: 'AWS::NoValue' }] });
+  assert.deepEqual(t.Conditions.CapRequests, { 'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'MaxConcurrentRequests' }, '0'] }] });
+  assert.deepEqual(Object.keys(t.Parameters), ['TeamName', 'MaxConcurrentRequests', 'TofuStatusExternalId']);
+  assert.deepEqual([t.Parameters.MaxConcurrentRequests.Default, t.Parameters.MaxConcurrentRequests.MaxValue], [3, 10]);
+  assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY], [3, 10]);
+  assert.deepEqual(fn.LoggingConfig, { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: { Ref: 'AppLogGroup' } });
+  assert.deepEqual(Object.keys(fn.Environment.Variables).sort(), ['APP_VERSION', 'TABLE_NAME', 'TEAM_CODE_SECRET_ARN', 'TEAM_NAME']);
+  assert.equal(t.Resources.AppFunctionUrl.Properties.AuthType, 'NONE');
+  assert.deepEqual(
+    [t.Resources.AppFunctionUrlPublicAccess.Properties, t.Resources.AppFunctionUrlInvokeAccess.Properties],
+    [
+      { FunctionName: { Ref: 'AppFunction' }, Action: 'lambda:InvokeFunctionUrl', Principal: '*', FunctionUrlAuthType: 'NONE' },
+      { FunctionName: { Ref: 'AppFunction' }, Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true },
+    ],
+  );
+});
+
+test('v1 and v2 differ only in the app version; v3 adds a layer that does not exist', () => {
+  const strip = (t) => JSON.stringify(t).replaceAll('"APP_VERSION":"v1"', '"APP_VERSION":"v2"').replaceAll('"Value":"v1"', '"Value":"v2"');
+  const [v1, v2, v3] = ['v1', 'v2', 'v3'].map((version) => template({ version }));
+  assert.equal(strip(v1), JSON.stringify(v2));
+  assert.equal(v1.Resources.AppFunction.Properties.Environment.Variables.APP_VERSION, 'v1');
+  assert.equal(v3.Resources.AppFunction.Properties.Environment.Variables.APP_VERSION, 'v2');
+  assert.deepEqual(v3.Resources.AppFunction.Properties.Layers, [{ 'Fn::Sub': 'arn:aws:lambda:${AWS::Region}:123456789012:layer:notes-helpers:1' }]);
+  delete v3.Resources.AppFunction.Properties.Layers;
+  assert.deepEqual(v3, v2);
+  assert.equal(LATEST, 'v2');
+  assert.ok(VERSIONS.v3.broken && !VERSIONS.v2.broken && !VERSIONS.v1.broken);
+});
+
+test('a build is the same bytes every time, and refuses an unknown version or a role that is not a role', () => {
+  assert.equal(build('v2', { connectorRoleArn: CONNECTOR }), build('v2', { connectorRoleArn: CONNECTOR }));
+  assert.ok(build('v2').endsWith('}\n'));
+  assert.ok(build('v2').includes(SAMPLE_CONNECTOR_ROLE_ARN));
+  assert.ok(Buffer.byteLength(build('v3')) < 1024 * 1024, 'CloudFormation reads templates from S3 up to 1 MB');
+  assert.throws(() => build('v9'), /unknown version "v9"/);
+  for (const bad of ['arn:aws:iam::111122223333:user/alice', 'arn:aws:iam::1111:role/x', 'role/x', 'arn:aws:iam::111122223333:role/x"}']) {
+    assert.throws(() => build('v2', { connectorRoleArn: bad }), /not an IAM role ARN/, bad);
+  }
+});
+
+test('the committed template.json and lambda.zip match their sources (npm run build)', () => {
+  for (const [file, make] of Object.entries(OUTPUTS)) {
+    assert.ok(readFileSync(new URL(`../${file}`, import.meta.url)).equals(make()), `${file} is out of date: run npm run build`);
+  }
+});
+
+test('lambda.zip holds index.js alone, readable by Lambda, with the right checksum', () => {
+  const zip = lambdaZip();
+  const data = Buffer.from(bundle());
+  assert.equal(zip.readUInt32LE(0), 0x04034b50);
+  const nameLength = zip.readUInt16LE(26);
+  assert.equal(zip.subarray(30, 30 + nameLength).toString(), 'index.js');
+  assert.equal(zip.readUInt16LE(8), 0, 'stored, not compressed');
+  assert.equal(zip.readUInt32LE(14), crc32(data));
+  assert.ok(zip.subarray(30 + nameLength, 30 + nameLength + data.length).equals(data));
+  const end = zip.length - 22;
+  assert.equal(zip.readUInt32LE(end), 0x06054b50);
+  assert.equal(zip.readUInt16LE(end + 10), 1, 'one file');
+  const central = zip.readUInt32LE(end + 16);
+  assert.equal(zip.readUInt32LE(central), 0x02014b50);
+  assert.equal(zip.readUInt32LE(central + 38) >>> 16, 0o100644, 'a regular file Lambda\'s user can read');
+});
+
+test('the bundled index.js runs on its own and serves the same page as the source', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'shared-notes-bundle-'));
+  try {
+    writeFileSync(join(dir, 'index.js'), bundle());
+    const require = createRequire(join(dir, 'index.js'));
+    const built = require('./index.js');
+    const source = createRequire(import.meta.url)('../app/server.js');
+    const page = async (mod) => {
+      const app = mod.createApp({ env: { APP_VERSION: 'v2' }, store: memoryStore(), readTeamCode: async () => 'x'.repeat(24), log: () => {} });
+      return app.handle({ rawPath: '/', headers: { host: 'example.com' }, requestContext: { http: { method: 'GET' } } });
+    };
+    const [a, b] = await Promise.all([page(built), page(source)]);
+    assert.equal(a.statusCode, 200);
+    assert.equal(a.body, b.body);
+    assert.equal(a.headers['Content-Security-Policy'], b.headers['Content-Security-Policy']);
+    assert.equal(typeof built.handler, 'function');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the Terraform module makes the same app as the template, with the same limits and permissions', () => {
+  const tf = read('./nuon/terraform/main.tf');
+  const t = template({ version: 'v2' });
+  assert.match(tf, new RegExp(`max_read_request_units\\s*=\\s*${MAX_READS}\\b`));
+  assert.match(tf, new RegExp(`max_write_request_units\\s*=\\s*${MAX_WRITES}\\b`));
+  assert.match(tf, new RegExp(`recovery_period_in_days\\s*=\\s*${BACKUP_DAYS}\\b`));
+  assert.match(tf, /billing_mode\s*=\s*"PAY_PER_REQUEST"/);
+  assert.match(tf, /authorization_type\s*=\s*"NONE"/);
+  for (const s of t.Resources.AppRole.Properties.Policies[0].PolicyDocument.Statement) {
+    const actions = [s.Action].flat().map((a) => `"${a}"`).join(', ');
+    assert.ok(tf.includes(`Sid = "${s.Sid}", Effect = "Allow", Action = ${Array.isArray(s.Action) ? `[${actions}]` : actions}`), s.Sid);
+  }
+  const fn = t.Resources.AppFunction.Properties;
+  for (const [key, value] of Object.entries({ runtime: fn.Runtime, handler: fn.Handler, memory_size: fn.MemorySize, timeout: fn.Timeout })) {
+    assert.match(tf, new RegExp(`${key}\\s*=\\s*"?${value}"?\\n`), key);
+  }
+  assert.match(tf, /architectures\s*=\s*\["arm64"\]/);
+  for (const name of Object.keys(fn.Environment.Variables)) assert.match(tf, new RegExp(`\\b${name}\\s*=`), name);
+  assert.match(tf, /reserved_concurrent_executions = var\.max_concurrent_requests == 0 \? -1 : var\.max_concurrent_requests/);
+  assert.match(tf, /logging_config \{\s*log_format\s*= "JSON"\s*application_log_level = "INFO"\s*system_log_level\s*= "WARN"\s*log_group\s*= aws_cloudwatch_log_group\.app\.name\s*\}/);
+  const vars = read('./nuon/terraform/variables.tf');
+  assert.match(vars, new RegExp(`variable "max_concurrent_requests" \\{[^}]*default\\s*= ${DEFAULT_CONCURRENCY}\\n`));
+  assert.ok(vars.includes(`var.max_concurrent_requests <= ${MAX_CONCURRENCY} `), 'the module accepts the same most as the template');
+});
+
+test('Nuon\'s app config gives the module every variable it needs, and nothing it does not declare', () => {
+  const vars = read('./nuon/terraform/variables.tf');
+  const declared = [...vars.matchAll(/^variable "([a-z_]+)" \{([\s\S]*?)^\}/gm)].map(([, name, body]) => ({ name, required: !/\bdefault\s*=/.test(body) }));
+  const cfg = appConfig('v2', 'example-vendor/notes');
+  const component = cfg.Components.find((c) => c.Name === 'shared_notes').TerraformModule;
+  assert.equal(component.PublicRepo.Repo, 'example-vendor/notes');
+  assert.equal(component.PublicRepo.Directory, 'deploy/nuon/terraform');
+  assert.equal(component.VarsMap.app_version, 'v2');
+  const given = Object.keys(component.VarsMap);
+  for (const v of declared.filter((d) => d.required)) assert.ok(given.includes(v.name), `app.json passes ${v.name}`);
+  for (const name of given) assert.ok(declared.some((d) => d.name === name), `variables.tf declares ${name}`);
+  assert.throws(() => appConfig('latest'), /give the version/);
+  assert.throws(() => appConfig('v2', 'https://evil.example.com/x'), /owner\/repo/);
+  const outputs = read('./nuon/terraform/outputs.tf');
+  assert.ok(!/output "[a-z_]*(code|password|token)"/.test(outputs), 'no output named for a secret');
+});
+
+test('a release goes only to a private bucket that keeps versions', () => {
+  const closed = { PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true } };
+  assert.deepEqual(bucketProblems({ versioning: { Status: 'Enabled' }, publicAccess: closed }), []);
+  assert.equal(bucketProblems({ versioning: {}, publicAccess: closed }).length, 1);
+  assert.equal(bucketProblems({ versioning: { Status: 'Suspended' }, publicAccess: closed }).length, 1);
+  const open = structuredClone(closed);
+  open.PublicAccessBlockConfiguration.RestrictPublicBuckets = false;
+  assert.equal(bucketProblems({ versioning: { Status: 'Enabled' }, publicAccess: open }).length, 1);
+  assert.equal(bucketProblems({ versioning: { Status: 'Enabled' }, publicAccess: null }).length, 1);
+});

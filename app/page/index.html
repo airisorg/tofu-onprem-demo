@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Shared notes</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M10 9h9l4 4v10H10z' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M13 17h7M13 20h5' stroke='white' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="notes.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M6 4h8.5L19 8.5V20H6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 12.5h7M9 15.5h4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3zM12 14v6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M5 19h3.5L18 9.5 14.5 6 5 15.5zM13 7.5l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18a4 4 0 0 1-.6-7.96A5.5 5.5 0 0 1 17.6 9.1 4.5 4.5 0 0 1 17 18z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M17 14v5H5V7h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+</svg>
+
+<div class="loading" data-view="loading" aria-live="polite">Opening your notes…</div>
+
+<main class="signin" data-view="signin" hidden>
+  <form class="signin-card" data-form="signin" novalidate>
+    <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
+    <h1>Shared notes</h1>
+    <p>Enter your team code to open your team's notes.</p>
+    <label class="field">
+      <span>Team code</span>
+      <input name="code" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" maxlength="200" required>
+    </label>
+    <p class="error" data-error="signin" role="alert" hidden></p>
+    <button type="submit" class="primary">Open notes</button>
+    <p class="hint">Your AWS admin can send you an invite link, or read the code in AWS Secrets Manager.</p>
+  </form>
+</main>
+
+<div class="shell" data-view="notes" hidden>
+  <header class="bar">
+    <div class="brand">
+      <span class="mark"><svg><use href="#i-mark"/></svg></span>
+      <div class="brand-text"><b data-team>Shared notes</b><small>Shared notes</small></div>
+    </div>
+    <label class="search" data-feature="search" hidden>
+      <span class="visually-hidden">Search notes</span>
+      <input type="search" data-search placeholder="Search notes" autocomplete="off" maxlength="200">
+      <kbd aria-hidden="true">/</kbd>
+    </label>
+    <nav class="bar-actions" aria-label="Notes">
+      <a class="ghost where-link" href="#where"><svg><use href="#i-cloud"/></svg>Your AWS</a>
+      <button type="button" class="ghost" data-open="invite">Invite</button>
+      <button type="button" class="ghost" data-export>Export</button>
+      <button type="button" class="ghost" data-signout>Sign out</button>
+    </nav>
+  </header>
+
+  <div class="layout">
+    <main class="main">
+      <form class="composer" data-form="compose">
+        <label class="visually-hidden" for="compose-text">New note</label>
+        <textarea id="compose-text" name="text" rows="3" placeholder="Write a note for your team…" maxlength="4000"></textarea>
+        <div class="composer-row">
+          <input name="author" placeholder="Your name" maxlength="60" autocomplete="name" aria-label="Your name">
+          <span class="count" data-count hidden></span>
+          <span class="keys" aria-hidden="true">⌘ Enter</span>
+          <button type="submit" class="primary">Add note</button>
+        </div>
+      </form>
+
+      <p class="banner" data-banner role="status" hidden></p>
+      <p class="found" data-found hidden></p>
+
+      <section class="group" data-group="pinned" hidden>
+        <h2>Pinned</h2>
+        <ol class="notes" data-list="pinned"></ol>
+      </section>
+      <section class="group" data-group="all">
+        <h2 data-group-title>Notes</h2>
+        <ol class="notes" data-list="all"></ol>
+      </section>
+
+      <div class="empty" data-empty hidden>
+        <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
+        <p><b>No notes yet.</b> Write the first one above. Everyone with your team code sees it.</p>
+      </div>
+      <p class="more" data-more hidden>Showing the newest 500 notes. Export has all of them.</p>
+    </main>
+
+    <aside class="where" id="where" aria-labelledby="where-title">
+      <div class="where-head">
+        <span class="where-icon"><svg><use href="#i-cloud"/></svg></span>
+        <h2 id="where-title">Running in your AWS account</h2>
+      </div>
+      <p class="where-lead" data-where-lead>Your notes are kept in a DynamoDB table in your own AWS account. This page and its API run there too, as one Lambda function.</p>
+      <dl class="facts" data-where></dl>
+      <h3>Recent requests</h3>
+      <ol class="trace" data-trace><li class="trace-empty">Requests to your account show here.</li></ol>
+      <p class="fine">Each line is one request from this browser to your account. The server's own timings come from its Server-Timing header.</p>
+    </aside>
+  </div>
+
+  <footer class="foot">Shared notes <span data-version></span> · Tofu test vendor</footer>
+</div>
+
+<dialog class="dialog" data-dialog="invite" aria-labelledby="invite-title">
+  <form method="dialog" class="dialog-body">
+    <h2 id="invite-title">Invite your team</h2>
+    <p>Send this link to a colleague. It opens these notes without the team code.</p>
+    <div class="copy-row">
+      <input data-invite-link readonly aria-label="Invite link" value="">
+      <button type="button" class="primary" data-copy>Copy link</button>
+    </div>
+    <p class="warn">Anyone with this link can read and change your notes. Share it only with your team.</p>
+    <p class="fine">To stop every link and sign everyone out, your AWS admin rotates the team code in Secrets Manager.</p>
+    <div class="dialog-actions"><button class="ghost" value="close">Done</button></div>
+  </form>
+</dialog>
+
+<template data-template="note">
+  <li class="note">
+    <div class="note-text" data-text></div>
+    <div class="note-foot">
+      <span class="note-meta"><span data-author></span><time data-time></time><span data-edited hidden>edited</span></span>
+      <span class="note-actions">
+        <button type="button" class="icon" data-act="pin"><svg><use href="#i-pin"/></svg><span data-pin-label>Pin</span></button>
+        <button type="button" class="icon" data-act="edit"><svg><use href="#i-edit"/></svg><span>Edit</span></button>
+        <button type="button" class="icon" data-act="delete"><svg><use href="#i-trash"/></svg><span>Delete</span></button>
+      </span>
+    </div>
+  </li>
+</template>
+<!-- Last in the body: served, the script is inlined, and an inline script ignores defer. -->
+<script src="notes.js" defer></script>
+</body>
+</html>
