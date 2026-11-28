@@ -196,7 +196,7 @@
  {
   "name": "status reader without external id",
   "file": "deploy/cloudformation/template.mjs",
-  "from": "            Condition: { StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') } },",
+  "from": "              StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') },\n",
   "to": ""
  },
  {
@@ -204,6 +204,43 @@
   "file": "deploy/cloudformation/template.mjs",
   "from": "Resource: ref('AWS::StackId'),",
   "to": "Resource: '*',"
+ },
+ {
+  "name": "sham: a comment on the status reader's trust",
+  "harmless": true,
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "The condition still lets in no other role or user of that account.",
+  "to": "(sham) The condition still lets in no other role or user of that account."
+ },
+ {
+  "name": "status reader trusts the job role itself, which stops working once the role is made again",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "Principal: { AWS: vendorAccount },",
+  "to": "Principal: { AWS: connectorRoleArn },"
+ },
+ {
+  "name": "status reader lets in any role or user of the vendor's account",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "              ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },\n",
+  "to": ""
+ },
+ {
+  "name": "status reader lets in any role name in the vendor's account",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },",
+  "to": "ArnLike: { 'aws:PrincipalArn': connectorRoleArn.replace(/role\\/.*$/, 'role/*') },"
+ },
+ {
+  "name": "status reader trusts an account other than the job role's",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "const vendorAccount = `arn:${role[1]}:iam::${role[2]}:root`;",
+  "to": "const vendorAccount = `arn:${role[1]}:iam::123456789012:root`;"
+ },
+ {
+  "name": "status reader may call DescribeStackResources, which the job never calls",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "                'cloudformation:DescribeStackEvents',\n",
+  "to": "                'cloudformation:DescribeStackEvents',\n                'cloudformation:DescribeStackResources',\n"
  },
  {
   "name": "app may read any secret",

@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util';
 import { build, VERSIONS } from './template.mjs';
 
 const USAGE = `usage: npm run release -- <${Object.keys(VERSIONS).join('|')}> --bucket <name> --connector-role <arn> [--region <region>] [--profile <profile>]`;
-const PREFIX = 'shared-notes/releases/';
+const PREFIX = 'releases/';
 
 function aws(args, { profile, region }) {
   const out = execFileSync('aws', [...args, '--region', region, '--output', 'json', ...(profile ? ['--profile', profile] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

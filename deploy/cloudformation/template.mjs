@@ -40,7 +40,9 @@ const policy = (...Statement) => ({ Version: '2012-10-17', Statement });
 export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN, appCode = bundle() }) {
   const release = VERSIONS[version];
   if (!release) throw new Error(`unknown version ${JSON.stringify(version)}: use one of ${Object.keys(VERSIONS).join(', ')}`);
-  if (!/^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/.test(connectorRoleArn)) throw new Error(`not an IAM role ARN: ${connectorRoleArn}`);
+  const role = /^arn:(aws[a-z-]*):iam::(\d{12}):role\/[\w+=,.@/-]{1,512}$/.exec(connectorRoleArn);
+  if (!role) throw new Error(`not an IAM role ARN: ${connectorRoleArn}`);
+  const vendorAccount = `arn:${role[1]}:iam::${role[2]}:root`;
 
   return {
     AWSTemplateFormatVersion: '2010-09-09',
@@ -196,10 +198,12 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         Properties: { FunctionName: ref('AppFunction'), Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true },
       },
 
-      // The vendor's only way in: read this stack's setup status, nothing else. Its trust names one role of the
-      // vendor's and the external id from the customer's setup link, and deleting the stack deletes the role. IAM checks
-      // that the trusted role exists, so a release names the vendor's real role (release.mjs --connector-role). Stack
-      // names of up to 45 characters keep this name within IAM's 64.
+      // The vendor's only way in: read this stack's setup status, nothing else. Its trust lets in one role of the
+      // vendor's, by its ARN (aws:PrincipalArn), with the external id from the customer's setup link, and deleting the
+      // stack deletes the role. The principal is the vendor's account, not the role itself: IAM keeps a role named as a
+      // principal by its internal id, so a job role the vendor deletes and makes again (same name, new id) would no
+      // longer get in. The condition still lets in no other role or user of that account. A release names the vendor's
+      // real role (release.mjs --connector-role). Stack names of up to 45 characters keep this name within IAM's 64.
       StatusReaderRole: {
         Type: 'AWS::IAM::Role',
         Properties: {
@@ -208,18 +212,21 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           MaxSessionDuration: 3600,
           AssumeRolePolicyDocument: policy({
             Effect: 'Allow',
-            Principal: { AWS: connectorRoleArn },
+            Principal: { AWS: vendorAccount },
             Action: 'sts:AssumeRole',
-            Condition: { StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') } },
+            Condition: {
+              StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') },
+              ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },
+            },
           }),
           Policies: [{
             PolicyName: 'read-this-stack-only',
             PolicyDocument: policy({
               Effect: 'Allow',
+              // What the status job calls (DescribeStacks, DescribeStackEvents, ListStackResources), and no more.
               Action: [
                 'cloudformation:DescribeStacks',
                 'cloudformation:DescribeStackEvents',
-                'cloudformation:DescribeStackResources',
                 'cloudformation:ListStackResources',
               ],
               Resource: ref('AWS::StackId'),

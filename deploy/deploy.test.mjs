@@ -40,19 +40,30 @@ test('the template has the nine parts, and every part waits for the status reade
 
 test('the vendor can only read this stack, only through its own role and the customer\'s external id', () => {
   const reader = template({ version: 'v2', connectorRoleArn: CONNECTOR }).Resources.StatusReaderRole.Properties;
+  // The vendor's account is the principal and the role's ARN a condition: IAM keeps a role named as a principal by its
+  // internal id, so trust in the role itself would end when the vendor makes its job role again.
   assert.deepEqual(reader.AssumeRolePolicyDocument.Statement, [{
     Effect: 'Allow',
-    Principal: { AWS: CONNECTOR },
+    Principal: { AWS: 'arn:aws:iam::111122223333:root' },
     Action: 'sts:AssumeRole',
-    Condition: { StringEquals: { 'sts:ExternalId': { Ref: 'TofuStatusExternalId' } } },
+    Condition: {
+      StringEquals: { 'sts:ExternalId': { Ref: 'TofuStatusExternalId' } },
+      ArnEquals: { 'aws:PrincipalArn': CONNECTOR },
+    },
   }]);
+  assert.ok(!JSON.stringify(reader.AssumeRolePolicyDocument).includes('*'), 'no wildcard lets in another role of that account');
+  const gov = template({ version: 'v2', connectorRoleArn: 'arn:aws-us-gov:iam::111122223333:role/path/tofu-status-connector' }).Resources.StatusReaderRole.Properties;
+  assert.deepEqual([gov.AssumeRolePolicyDocument.Statement[0].Principal, gov.AssumeRolePolicyDocument.Statement[0].Condition.ArnEquals], [
+    { AWS: 'arn:aws-us-gov:iam::111122223333:root' }, { 'aws:PrincipalArn': 'arn:aws-us-gov:iam::111122223333:role/path/tofu-status-connector' },
+  ]);
+  // Only what the status job calls (DescribeStacks, DescribeStackEvents, ListStackResources): no DescribeStackResources.
   assert.deepEqual(reader.Policies, [{
     PolicyName: 'read-this-stack-only',
     PolicyDocument: {
       Version: '2012-10-17',
       Statement: [{
         Effect: 'Allow',
-        Action: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:DescribeStackResources', 'cloudformation:ListStackResources'],
+        Action: ['cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:ListStackResources'],
         Resource: { Ref: 'AWS::StackId' },
       }],
     },

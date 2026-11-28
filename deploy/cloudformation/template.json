@@ -336,7 +336,7 @@
             {
               "Effect": "Allow",
               "Principal": {
-                "AWS": "arn:aws:iam::123456789012:role/tofu-status-connector"
+                "AWS": "arn:aws:iam::123456789012:root"
               },
               "Action": "sts:AssumeRole",
               "Condition": {
@@ -344,6 +344,9 @@
                   "sts:ExternalId": {
                     "Ref": "TofuStatusExternalId"
                   }
+                },
+                "ArnEquals": {
+                  "aws:PrincipalArn": "arn:aws:iam::123456789012:role/tofu-status-connector"
                 }
               }
             }
@@ -360,7 +363,6 @@
                   "Action": [
                     "cloudformation:DescribeStacks",
                     "cloudformation:DescribeStackEvents",
-                    "cloudformation:DescribeStackResources",
                     "cloudformation:ListStackResources"
                   ],
                   "Resource": {
