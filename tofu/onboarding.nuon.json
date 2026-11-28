@@ -1,12 +1,13 @@
 {
   "onboarding": 1,
-  "vendor": { "name": "Tofu test vendor", "support_email": "support@example.com" },
+  "vendor": { "name": "Tofu test vendor", "support_email": "support@example.com", "color": "#0f766e", "mark": "TV" },
   "app": {
     "name": "Shared notes",
     "summary": "A notes page for your team. It runs in your own AWS account, and your notes stay there.",
     "setup_minutes": 25
   },
   "engine": "nuon",
+  "source": { "outputs": "deploy/nuon/terraform/outputs.tf" },
   "outputs": [
     { "name": "app_url", "type": "https-url", "label": "Notes page" },
     { "name": "team_code_secret_arn", "type": "aws-arn", "label": "Team code secret" }

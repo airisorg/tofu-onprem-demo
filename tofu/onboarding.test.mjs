@@ -71,6 +71,15 @@ test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same 
   assert.equal(cost.ceiling.usd_per_month, Math.round(ceiling * 100) / 100);
 });
 
+test('each file names a source that is in this repo, and the brand is the app\'s own accent', () => {
+  assert.equal(cfn.source.template, 'deploy/cloudformation/template.json');
+  assert.equal(nuon.source.outputs, 'deploy/nuon/terraform/outputs.tf');
+  assert.ok(JSON.parse(read(`../${cfn.source.template}`)).Outputs.Version, 'the committed template is a built one, with its version');
+  assert.match(read(`../${nuon.source.outputs}`), /output "resources_json"/);
+  const accent = /--accent: (#[0-9a-f]{6})/.exec(read('../app/page/notes.css'))[1];
+  for (const f of [cfn, nuon]) assert.deepEqual([f.vendor.color, f.vendor.mark], [accent, 'TV']);
+});
+
 test('the two files describe the same app and vendor, and name no real account or address', () => {
   assert.deepEqual(cfn.app.name, nuon.app.name);
   assert.deepEqual(cfn.vendor.name, nuon.vendor.name);

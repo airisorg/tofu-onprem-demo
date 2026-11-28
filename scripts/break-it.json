@@ -270,5 +270,17 @@
   "file": "tofu/onboarding.cloudformation.json",
   "from": "\"aws_accounts\": [\"123456789012\"]",
   "to": "\"aws_accounts\": [\"210987654321\"]"
+ },
+ {
+  "name": "an onboarding file that names a template the repo does not have",
+  "file": "tofu/onboarding.cloudformation.json",
+  "from": "\"template\": \"deploy/cloudformation/template.json\"",
+  "to": "\"template\": \"deploy/cloudformation/template-old.json\""
+ },
+ {
+  "name": "a brand color that is not the app's accent",
+  "file": "tofu/onboarding.nuon.json",
+  "from": "\"color\": \"#0f766e\"",
+  "to": "\"color\": \"#0f766f\""
  }
 ]
