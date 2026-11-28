@@ -98,7 +98,7 @@
 
   function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) if (v !== '' && v !== undefined && v !== null) node.setAttribute(k, v);
+    for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null && !(k === 'class' && v === '')) node.setAttribute(k, v);
     node.append(...children.filter((c) => c !== null && c !== undefined));
     return node;
   }
