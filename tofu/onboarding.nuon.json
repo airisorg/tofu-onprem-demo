@@ -27,7 +27,7 @@
     {
       "kind": "launch",
       "title": "Create the setup stack in AWS",
-      "body": "AWS opens with Nuon's setup stack. Type a long random team code (at least 20 characters; a password manager can make one), check the boxes about IAM resources, then choose Create stack. This page shows the progress.",
+      "body": "AWS opens with Nuon's setup stack. Type a long random team code (at least 20 characters; a password manager can make one), check the boxes about IAM resources, then choose Create stack. If your AWS account is new or limited to 10 concurrent Lambda executions (Service Quotas, \"Concurrent executions\"), ask AWS to raise it above 102 before creating this stack: Nuon sets aside 3 for the app.",
       "button": "Create stack in AWS"
     },
     {
@@ -58,7 +58,7 @@
     {
       "kind": "removal",
       "title": "Remove it",
-      "body": "First export your notes: Export in the notes page saves them all as one file. Then ask Tofu test vendor to remove the app: Nuon's installer deletes everything it built, your notes included, and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too. Last, delete Nuon's setup stack, which removes the installer and ends Tofu test vendor's access.",
+      "body": "First export your notes: Export in the notes page saves them all as one file. Then ask Tofu test vendor (support@example.com) to remove the app: Nuon's installer deletes everything it built, your notes included, and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too. Last, delete Nuon's setup stack in AWS CloudFormation, which removes the installer and ends Tofu test vendor's access.",
       "items": [
         { "kind": "command", "label": "Delete the setup stack with the AWS CLI", "run": "aws cloudformation delete-stack --region {{region}} --stack-name {{stack_name}}" }
       ]

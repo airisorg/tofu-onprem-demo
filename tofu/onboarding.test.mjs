@@ -123,6 +123,11 @@ test('the texts promise only what happens: no progress while AWS builds, every s
   assert.equal(updates.items.find((i) => i.kind === 'console').label, 'Open the stack in AWS', 'the console opens the stack, not its update');
   const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.ok(cap.help.includes('Service Quotas shows Lambda concurrent executions as 10') && cap.help.includes('(see the estimate)'), 'how to tell, and where its cost is');
+  const team = step(cfn, 'settings').fields.find((f) => f.param === 'TeamName');
+  assert.ok(team.help.includes('1 to 40 letters, digits, spaces, dots, underscores or hyphens'));
   const how = nuon.steps.find((s) => s.kind === 'text').body;
   assert.ok(!/as they read your notes/.test(how) && how.includes('could read it and your notes'), 'the vendor could read the notes; it is not said to do so');
+  assert.ok(!step(nuon, 'launch').body.includes('This page shows the progress.'), 'Nuon launch makes no broken progress promise');
+  assert.ok(step(nuon, 'launch').body.includes('Concurrent executions') && step(nuon, 'launch').body.includes('102'));
+  assert.ok(step(nuon, 'removal').body.includes(nuon.vendor.support_email));
 });

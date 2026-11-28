@@ -106,7 +106,7 @@ input, textarea {
   padding: 9px 12px; min-width: 0;
 }
 input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
-.error { color: var(--bad); font-size: 14px; }
+.error, .signin-card > p.error { color: var(--bad); font-size: 14px; }
 .hint, .fine { color: var(--muted); font-size: 13px; }
 
 /* The brand mark */

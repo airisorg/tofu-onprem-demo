@@ -450,12 +450,18 @@
   }
 
   async function signIn(code, { fromLink = false } = {}) {
+    const err = $('[data-error="signin"]');
+    if (err) { err.hidden = true; err.textContent = ''; }
+    const btn = $('[data-form="signin"] button');
+    if (btn) btn.disabled = true;
     try {
       await api('POST', '/api/session', { code });
       state.session = await api('GET', '/api/session');
       await showNotes();
     } catch (err) {
       showSignIn(fromLink && err.status === 401 ? "That invite link doesn't work any more. Ask a colleague for a new one." : err.message);
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -463,8 +469,14 @@
 
   $('[data-form="signin"]').addEventListener('submit', (e) => {
     e.preventDefault();
+    const err = $('[data-error="signin"]');
     const code = e.target.code.value.trim();
-    if (code) signIn(code);
+    if (!code) {
+      if (err) { err.textContent = 'Enter your team code.'; err.hidden = false; }
+      e.target.code.focus?.();
+      return;
+    }
+    signIn(code);
   });
 
   $('[data-form="compose"]').addEventListener('submit', (e) => {

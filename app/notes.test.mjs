@@ -146,7 +146,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {} }) {
     new FakeEl('button', { 'data-copy': '' }),
     new FakeEl('button', { 'data-export': '' }),
     new FakeEl('button', { 'data-signout': '' }),
-    (() => { const f = new FakeEl('form', { 'data-form': 'signin' }); f.append(new FakeEl('input', { name: 'code' })); return f; })(),
+    (() => { const f = new FakeEl('form', { 'data-form': 'signin' }); f.append(new FakeEl('input', { name: 'code' }), new FakeEl('button', { type: 'submit' })); return f; })(),
     new FakeEl('p', { 'data-error': 'signin' }),
     new FakeEl('p', { 'data-banner': '' }),
     new FakeEl('ol', { 'data-list': 'pinned' }),
@@ -429,4 +429,43 @@ test('the sign-in hint tells whoever reads it where the code is, the AWS admin i
   const hint = /<p class="hint">([^<]*)<\/p>/.exec(page)[1];
   assert.match(hint, /invite link/);
   assert.match(hint, /AWS Secrets Manager/, 'an AWS admin who opens the page first has no one else to ask');
+});
+
+test('sign-in shows an error when empty, clears stale errors, and disables its button in flight', async () => {
+  const calls = [];
+  let releasePost;
+  const env = domEnv({
+    notes: [],
+    respond: (path, init) => {
+      if (path === '/api/session' && (init?.method ?? 'GET') === 'GET') return { ok: false, status: 401, headers: { get: () => '' }, json: async () => ({ error: 'not signed in' }) };
+      if (path === '/api/session' && init?.method === 'POST') return new Promise((r) => { releasePost = () => r({ ok: false, status: 401, headers: { get: () => '' }, json: async () => ({ error: "That code doesn't match." }) }); });
+      return undefined;
+    },
+    onFetch: (m, p) => calls.push(`${m} ${p}`),
+  });
+  await settle();
+  const form = env.root.querySelector('[data-form="signin"]');
+  const errEl = env.root.querySelector('[data-error="signin"]');
+  const codeInput = form.querySelector('input[name="code"]');
+  const submitBtn = form.querySelector('button');
+  form.code = codeInput;
+  // Submit empty code -> shows error immediately without calling /api/session POST.
+  const submitFn = form.listeners.submit[0];
+  codeInput.value = '   ';
+  submitFn({ target: form, preventDefault: () => {} });
+  assert.equal(errEl.hidden, false);
+  assert.equal(errEl.textContent, 'Enter your team code.');
+  assert.ok(!calls.includes('POST /api/session'));
+
+  // Non-empty submit clears the stale error while in flight and disables button until settled.
+  codeInput.value = 'sample-wrong-team-code-12345';
+  submitFn({ target: form, preventDefault: () => {} });
+  assert.equal(errEl.hidden, true);
+  assert.equal(errEl.textContent, '');
+  assert.equal(submitBtn.disabled, true);
+  releasePost();
+  await settle();
+  assert.equal(submitBtn.disabled, false);
+  assert.equal(errEl.hidden, false);
+  assert.match(errEl.textContent, /doesn't match/);
 });

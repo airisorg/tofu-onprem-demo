@@ -168,7 +168,7 @@ function createApp({
       const ok = typeof given === 'string' && given.length <= 200 && await withCode(r.trace, (c) => same(given.trim(), c));
       if (!ok) {
         wrongCode(counted);
-        throw new Refusal(401, "That code doesn't match. Check it in Secrets Manager, or ask for a new invite link.");
+        throw new Refusal(401, "That code doesn't match. Check it with your AWS admin, or ask a colleague for a new invite link.");
       }
       return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };
     }],

@@ -124,8 +124,9 @@ That is the price of a bill that cannot run away.
   a trickle of wrong codes. CloudFormation's code is long and random; a code a person types (Nuon's) is only as hard to
   guess as they make it, so make it with a password manager. After the code, the browser gets a session cookie that
   scripts can't read (`HttpOnly`), that is sent only over HTTPS (`Secure`) and only by this page (`SameSite=Strict`).
-  The cookie is signed with the code and the secret's version, which only AWS and the app know, so a guessed code
-  cannot be tested by making cookies: every guess goes through sign-in and is counted. Signing out ends that browser's
+  The cookie is signed with the code and the secret's version, which nobody outside the customer's AWS account and the
+  app knows (in AWS, `secretsmanager:DescribeSecret` and `ListSecretVersionIds` can read the version id), so an outsider
+  cannot test guessed codes by making cookies: every guess from outside goes through sign-in and is counted. Signing out ends that browser's
   session; changing the team code signs everyone out within 5 minutes.
 - **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
   must come from the page itself. Every input has a size limit, teams hold at most 5,000 notes, and unknown fields are

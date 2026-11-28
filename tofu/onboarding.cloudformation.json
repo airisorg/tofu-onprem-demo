@@ -24,7 +24,7 @@
       "title": "Choose your settings",
       "body": "You can change these later by updating the stack.",
       "fields": [
-        { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
+        { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page. Use 1 to 40 letters, digits, spaces, dots, underscores or hyphens.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
         { "param": "MaxConcurrentRequests", "label": "Most requests at once (0 means no cap)", "help": "Keep 3. AWS refuses it where Service Quotas shows Lambda concurrent executions as 10, as in a new account: choose 0 there, then update the stack to 3 once AWS allows it. No cap can cost more (see the estimate). With 0, a flood can slow your other Lambda functions too.", "default": "3", "choices": ["3", "0"] }
       ]
     },
