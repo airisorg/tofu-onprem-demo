@@ -252,15 +252,20 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     readTeamCode: async () => 'sample-team-code-for-tests',
   });
   let cookie;
+  // Each request as API Gateway's HTTP API sends it (payload format 2.0), as app/server.test.mjs's apiEvent does.
+  const host = 'a1b2c3d4e5.execute-api.us-east-2.amazonaws.com';
   const call = async (method, path, body, raw) => {
     const [rawPath, rawQueryString = ''] = path.split('?');
     const out = await app.handle({
+      version: '2.0',
+      routeKey: '$default',
       rawPath,
       rawQueryString,
-      headers: { host: 'abc123example.lambda-url.us-east-2.on.aws', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
       cookies: cookie ? [cookie] : undefined,
-      requestContext: { http: { method } },
+      requestContext: { domainName: host, http: { method, path: rawPath, sourceIp: '198.51.100.20' }, routeKey: '$default', stage: '$default' },
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
+      isBase64Encoded: false,
     }, { invokedFunctionArn: 'arn:aws:lambda:us-east-2:123456789012:function:shared-notes-app' });
     cookie = out.cookies?.[0]?.split(';')[0] ?? cookie;
     return out;
@@ -331,7 +336,7 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
   }
 });
 
-/** What an answer sends: its status line, headers (with 300 bytes for those Lambda adds) and body as sent. */
+/** What an answer sends: its status line, headers (with 300 bytes for those API Gateway adds) and body as sent. */
 function wire(out) {
   const lines = [`HTTP/1.1 ${out.statusCode} OK`, ...Object.entries(out.headers ?? {}).map(([k, v]) => `${k}: ${v}`), ...(out.cookies ?? []).map((c) => `Set-Cookie: ${c}`)];
   const body = out.isBase64Encoded ? Buffer.from(out.body, 'base64') : Buffer.from(out.body ?? '');

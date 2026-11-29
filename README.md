@@ -35,11 +35,14 @@ panel shows the account, Region and table the notes live in, and how long each r
 
 ## How a customer gets it
 
-**With CloudFormation** (about 1 to 2 minutes). The customer's AWS admin creates one stack, which makes nine parts:
+**With CloudFormation** (about 1 to 2 minutes). The customer's AWS admin creates one stack, which makes eleven parts:
 
 - the notes table (DynamoDB);
 - the team code, a random 32-character secret in Secrets Manager;
-- the app (Lambda), its role, its log group and its web address (a Lambda function URL with two permissions);
+- the app (Lambda), its role and its log group;
+- its web address, an API Gateway HTTP API: the API, its link to the function, one route for every request, and the
+  stage that holds the throttle on requests; and the one permission that lets that API, and nothing else, call the
+  function;
 - a role that lets the vendor read **this stack's setup status, settings, outputs and list of parts**, and nothing else
   (never the notes or the team code).
 
@@ -47,14 +50,16 @@ The vendor's role can use the read-only role only with an external id that is un
 makes that role first and deletes it last, so the vendor can show the whole setup and the whole removal, and loses
 access when nothing is left.
 
-The customer chooses two settings: the team name, and the most requests the app answers at once (3, or 0 for no
-cap of its own; see *Cost*). `TofuStatusExternalId` is filled in by the setup link.
+The customer chooses two settings: the team name, and how many requests a second the API lets through to the app
+(3, or 0 for no throttle; see *Cost*). The setting keeps its first name, `MaxConcurrentRequests`, from when it capped
+requests at once. `TofuStatusExternalId` is filled in by the setup link.
 
 **With Nuon** (about 25 minutes). The customer's admin creates Nuon's setup stack. It starts an installer machine
 in their account, which builds the same app from `deploy/nuon/terraform` and later applies the vendor's updates. The
-installer machine and its network run all the time, so this path costs more (see *Cost*). Nuon's app config gives
-the module no `max_concurrent_requests`, so a Nuon install keeps the cap at 3: in a new AWS account, which refuses
-that cap, ask AWS to raise the account's Lambda limit (Service Quotas, "Concurrent executions") first.
+installer machine and its network run all the time, so this path costs more (see *Cost*). The module still gives the
+function a function URL and caps requests at once by reserving Lambda capacity. Nuon's app config gives the module
+no `max_concurrent_requests`, so a Nuon install keeps the cap at 3: in a new AWS account, which refuses that cap, ask
+AWS to raise the account's Lambda limit (Service Quotas, "Concurrent executions") first.
 
 **Releases.** `template.mjs` builds three releases for the demo:
 
@@ -86,39 +91,48 @@ account until that customer's AWS admin applies it.
 
 ## Cost
 
-Prices for US East (Ohio), read 2026-11-27. Run `npm run cost` to see the sums.
+Prices for US East (Ohio), read 2026-11-27; API Gateway's, $1.00 per million requests, from a later reading. Run
+`npm run cost` to see the sums.
 
 | | A month |
 |---|---|
-| A team of 20, about 100 requests a person each workday | about $0.55 (the secret and data out) |
-| The most it can cost with 3 requests at once: every part used non-stop at its limit, every answer the app sends as large as it can be, and the table full at 5,000 notes | $339.20 |
-| The same with no cap of its own, in a new AWS account (10 at once) | $845.71 |
-| The same with no cap of its own, once AWS allows the account 1,000 at once | $52,926.22 |
+| A team of 20, about 100 requests a person each workday | about $0.59 with CloudFormation, $0.55 with Nuon (mostly the secret and data out) |
+| With CloudFormation, the most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, and the table full at 5,000 notes | $574.69 |
+| The same with no throttle, in a new AWS account (10 Lambda functions at once) | $526,445.71 |
+| The same with no throttle, once AWS lets the account run 1,000 at once | $578,526.22 |
+| With Nuon, the most the app can cost with 3 requests at once | $339.20 |
 | Nuon adds, always on: installer machine, network exit, its public address | $63.95 |
 
-Lambda answers at most 10 requests a second for each request it may run at once, so the cap bounds the bill. AWS keeps
-100 of an account's limit free for its other functions, so it refuses a cap of 3 in an account allowed 102 or fewer
-at once, as new accounts are; choose 0 there, and the account's own limit is the cap. With 0 the function sets
-nothing aside and shares the account's Lambda capacity in that Region, so a flood of requests to its address can slow
-the customer's other Lambda functions too. AWS raises a new account's limit as the account is used, 1,000 at once by
-default, so update a stack set to 0 to 3 once AWS allows it. The table
-is also capped, at 25 reads and 5 writes a second, and a team keeps at most 5,000 notes. A stack updated from an
-earlier release of this repo, which kept no count, counts only the notes added after the update.
+With CloudFormation, the API in front of the function lets 3 requests a second through and answers the rest itself
+with 429 Too Many Requests, which the page waits out and tries again. The throttle needs no Lambda quota, so it works
+in every account, a new one included. It bounds how many requests reach the function, not how long each runs: each
+may run the function's whole 10 seconds, so up to 30 may run at once, and the ceiling counts that. API Gateway bills
+a request in 512 KB steps and takes one of up to 10 MB, so the ceiling counts every request as 20; a typical request
+is a few KB and counts once. With 0 there is no throttle: API Gateway takes, and bills, up to its own limit for the
+account (10,000 requests a second), which is why the two ceilings without it are so much higher. The function sets
+nothing aside either way and shares the account's Lambda capacity in that Region, so without the throttle a flood of
+requests to its address can slow the customer's other Lambda functions too.
 
-Not counted: the answers AWS itself sends to requests over the cap, and their connections' TLS handshakes; AWS does
-not say whether it bills those bytes.
+With Nuon, the module caps requests at once instead: Lambda answers at most 10 requests a second for each request it
+may run at once, so that cap bounds the bill. The table is also capped, at 25 reads and 5 writes a second, and a team
+keeps at most 5,000 notes. A stack updated from an earlier release of this repo, which kept no count, counts only the
+notes added after the update.
 
-The cap bounds who gets answered too. The page's address is open to the internet, as every Lambda function URL is, so
-anyone who has it can use up the 3 requests at once; the team's page then says the notes are busy until they stop.
-That is the price of a bill that cannot run away.
+Not counted: requests over the throttle or the cap, which AWS turns away, and the answers AWS itself sends, with their
+connections' TLS handshakes; AWS does not say whether it bills those bytes.
+
+The throttle bounds who gets answered too. The page's address is open to the internet, so anyone who has it can use
+up the 3 requests a second; the team's page then says the notes are busy until they stop. That is the price of a bill
+that cannot run away.
 
 ## Safety
 
 - **Sign-in:** with CloudFormation, the team code is generated in the customer's Secrets Manager; with Nuon, the
   customer's AWS admin types it into Nuon's setup stack, and the app refuses one shorter than 20 characters. Either
   way it stays in the customer's account. The app reads it there and sends it nowhere else; people who have already
-  signed in can copy an invite link that carries it. Each running copy of the function (at most 3 with the default
-  cap) counts wrong codes for each network, an IPv4 address or an IPv6 /64, and for each IPv6 /48: a network that
+  signed in can copy an invite link that carries it. With CloudFormation's default throttle, at most 3 requests a
+  second reach the function, sign-ins included. Each running copy of the function counts wrong codes for each
+  network, an IPv4 address or an IPv6 /64, and for each IPv6 /48: a network that
   sends 20 within 10 minutes, or a /48 that sends 100, waits out the rest of those 10 minutes there, and a right code
   doesn't reset the count. Nothing counts across all networks: that would let a stranger keep the whole team out with
   a trickle of wrong codes. CloudFormation's code is long and random; a code a person types (Nuon's) is only as hard to
@@ -140,8 +154,8 @@ That is the price of a bill that cannot run away.
 - **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
   point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
 
-`npm test` runs the tests. `npm run prove` breaks each of 118 rules above on purpose, one at a time, in a copy of
-this repo, and checks that a test fails each time. It takes about a minute.
+`npm test` runs the tests. `npm run prove` breaks each of 132 rules above on purpose, one at a time, in a copy of
+this repo, and checks that a test fails each time. It takes a few minutes.
 
 ## Samples only
 

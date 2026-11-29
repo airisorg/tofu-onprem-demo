@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY, template } from '../deploy/cloudformation/template.mjs';
-import { mostPerMonth, nuonFixed, PRICES, typicalMonth } from '../deploy/cost.mjs';
+import { DEFAULT_CONCURRENCY, DEFAULT_RATE, MAX_RATE, template } from '../deploy/cloudformation/template.mjs';
+import { mostPerMonth, nuonFixed, PRICES, reserved, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const cfn = JSON.parse(read('./onboarding.cloudformation.json'));
@@ -25,8 +25,20 @@ test('each setting is a template parameter, with the same default and only value
       assert.ok(Number(choice) >= p.MinValue && Number(choice) <= p.MaxValue, `${f.param} accepts ${choice}`);
     }
   }
-  assert.equal(params.MaxConcurrentRequests.Default, DEFAULT_CONCURRENCY);
-  assert.equal(params.MaxConcurrentRequests.MaxValue, MAX_CONCURRENCY);
+  assert.equal(params.MaxConcurrentRequests.Default, DEFAULT_RATE);
+  assert.equal(params.MaxConcurrentRequests.MaxValue, MAX_RATE);
+});
+
+test('the request setting is asked as a rate, as the API\'s throttle is one: requests a second, 3 or 0 (no throttle)', () => {
+  const rate = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
+  assert.deepEqual([rate.label, rate.default, rate.choices], ['Requests a second', String(DEFAULT_RATE), [String(DEFAULT_RATE), '0']]);
+  assert.ok(rate.help.startsWith(`Keep ${DEFAULT_RATE}. AWS then lets ${DEFAULT_RATE} requests a second through`), rate.help);
+  assert.ok(rate.help.includes('0 means no throttle'), 'what 0 does');
+  // The throttle needs no Lambda quota: nothing tells a new account to choose 0, or to check its quotas first.
+  assert.ok(!/at once|Service Quotas|concurrent executions|new account|choose 0/i.test(rate.help), rate.help);
+  // "A team of 20 sends under one a second": the page asks for new notes every REFRESH_MS, the most it asks unprompted.
+  const refreshMs = Number(/const REFRESH_MS = ([\d_]+);/.exec(read('../app/page/notes.js'))[1].replaceAll('_', ''));
+  assert.ok(rate.help.includes(`A team of ${TYPICAL.people} sends under one a second.`) && TYPICAL.people * (1000 / refreshMs) < 1, `${refreshMs} ms`);
 });
 
 test('an update keeps every setting the customer chose, and the setup status id', () => {
@@ -45,35 +57,53 @@ test('the outputs the page uses are outputs the stack and the module really have
 test('the CloudFormation costs are the calculated ones, and the most it can cost covers every choice offered', () => {
   const cost = step(cfn, 'cost');
   const typical = typicalMonth();
+  assert.deepEqual(typical.map((l) => l.part), ['secret', 'lambda', 'api', 'dynamodb', 'logs', 'data out'], 'the stack\'s API has its own line');
   assert.deepEqual(cost.lines.map((l) => l.usd_per_month), typical.map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`), 'the body gives the typical total');
-  assert.ok(cost.lines[1].note.includes(typical[1].requests.toLocaleString('en-US')), 'the Lambda line names the requests it assumes');
-  // The offered caps are 3 and 0 (no cap of the stack's own). AWS keeps 100 of an account's limit unreserved, so it
-  // refuses a cap of 3 in an account allowed 102 or fewer at once, as a new account is (10 at once). With 0 the
-  // account's own limit is the cap, and AWS raises it as the account is used, to 1,000 by default: each has a ceiling.
+  for (const i of [1, 2]) assert.ok(cost.lines[i].note.includes(typical[i].requests.toLocaleString('en-US')), `the ${typical[i].part} line names the requests it assumes`);
+  assert.match(cost.lines[2].label, /\(API Gateway\)$/);
+  assert.ok(cost.lines[2].note.startsWith(`$${PRICES.apiPerMillionRequests.toFixed(2)} per million requests`), cost.lines[2].note);
+  // The offered choices are a throttle of 3 a second and 0 (no throttle). The throttle bounds what reaches the
+  // function, but not how long each request runs: up to the function's timeout, so 30 may run at once. With 0, API
+  // Gateway takes and bills what it allows the account (10,000 a second), and Lambda runs what the account allows: 10
+  // at once in a new account, 1,000 by default once AWS raises it. Each has a ceiling.
   const offered = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
-  assert.deepEqual(offered.choices, [String(DEFAULT_CONCURRENCY), '0']);
-  assert.deepEqual([cost.ceiling.usd_per_month, cost.ceiling.with], [mostPerMonth(DEFAULT_CONCURRENCY).total, `with ${DEFAULT_CONCURRENCY} requests at once`]);
+  assert.deepEqual(offered.choices, [String(DEFAULT_RATE), '0']);
+  assert.deepEqual([cost.ceiling.usd_per_month, cost.ceiling.with], [mostPerMonth(throttled(DEFAULT_RATE)).total, `with the throttle at ${DEFAULT_RATE} requests a second`]);
+  assert.ok(cost.ceiling.label.startsWith(`Most it can cost with the throttle at ${DEFAULT_RATE} a second:`), 'the ceiling says it assumes the throttle');
   assert.deepEqual(cost.other_ceilings.map((c) => [c.usd_per_month, c.with]), [
-    [mostPerMonth(10).total, 'with no cap in a new account'],
-    [mostPerMonth(1000).total, 'with no cap at 1,000 at once'],
+    [mostPerMonth(unthrottled(10)).total, 'with no throttle in a new account'],
+    [mostPerMonth(unthrottled(1000)).total, 'with no throttle at 1,000 at once'],
   ]);
-  assert.ok(offered.help.includes('choose 0 there') && offered.help.includes(`update the stack to ${DEFAULT_CONCURRENCY} once AWS allows it`), 'the help says when to choose 0, and when to leave it');
   // Tofu's limits for these texts: the page says "Most it can cost: $A with …, or $B with …".
   for (const c of [cost.ceiling, ...cost.other_ceilings]) assert.ok(c.label.length <= 120 && c.with.length <= 60, c.label);
   assert.ok(cost.source.includes(PRICES.region) && cost.source.includes(PRICES.read));
 });
 
-test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same app', () => {
+test('the ceilings count what the throttle leaves open: each request may run the whole timeout, and API Gateway bills a large one more than once', () => {
+  const at3 = mostPerMonth(throttled(DEFAULT_RATE));
+  const month = 730 * 3600;
+  // 3 a second, each request held 10 seconds at most: 30 instances' time, and 20 steps of 512 KB for each request.
+  assert.equal(Math.round(at3.parts.apiRequests * 100) / 100, Math.round(DEFAULT_RATE * month * 20 / 1e6 * PRICES.apiPerMillionRequests * 100) / 100);
+  assert.equal(Math.round(at3.parts.lambdaTime * 100) / 100, Math.round(DEFAULT_RATE * 10 * month * 0.25 * PRICES.lambdaPerGbSecond * 100) / 100);
+  // With no throttle, API Gateway's own limit for the account is what bounds its bill, whatever Lambda allows.
+  assert.equal(mostPerMonth(unthrottled(10)).parts.apiRequests, mostPerMonth(unthrottled(1000)).parts.apiRequests);
+  assert.ok(mostPerMonth(unthrottled(10)).total > 100 * at3.total, 'no throttle costs far more');
+  // The typical month counts each request once: its requests are a few KB.
+  assert.equal(typicalMonth().find((l) => l.part === 'api').usd, Math.round(TYPICAL.people * TYPICAL.requestsPerPersonDay * TYPICAL.workdays / 1e6 * PRICES.apiPerMillionRequests * 100) / 100);
+});
+
+test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same app, which has no API Gateway', () => {
   const cost = step(nuon, 'cost');
   const fixed = nuonFixed();
   const [installer, nat, ip, secrets, ...app] = cost.lines.map((l) => l.usd_per_month);
   assert.deepEqual([installer, nat, ip], [fixed.installer, fixed.natGateway, fixed.publicIpv4]);
-  const typical = typicalMonth();
+  const typical = typicalMonth(PRICES, TYPICAL, { api: false });
+  assert.ok(!typical.some((l) => l.part === 'api'), 'a function URL bills nothing of its own');
   assert.equal(secrets, Math.round((typical[0].usd + PRICES.secretPerMonth) * 100) / 100);
   assert.deepEqual(app, typical.slice(1).map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`));
-  const ceiling = mostPerMonth(DEFAULT_CONCURRENCY).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
+  const ceiling = mostPerMonth(reserved(DEFAULT_CONCURRENCY)).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
   assert.equal(cost.ceiling.usd_per_month, Math.round(ceiling * 100) / 100);
   assert.equal(cost.ceiling.with, `with ${DEFAULT_CONCURRENCY} requests at once`, 'the module fixes the cap at 3');
 });
@@ -104,11 +134,11 @@ test('the two files describe the same app and vendor, and name no real account o
   }
 });
 
-test('the files say what the ceilings leave out, what choosing no cap risks, and what removal keeps', () => {
-  const caveat = /Not counted:[^.]*AWS's own answers to requests over the cap,? (and|with) their TLS handshakes/;
-  for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) assert.match(step(file, 'cost').source, caveat, name);
+test('the files say what the ceilings leave out, what choosing no throttle risks, and what removal keeps', () => {
+  assert.match(step(cfn, 'cost').source, /Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes\./, 'cloudformation');
+  assert.match(step(nuon, 'cost').source, /Not counted:[^.]*AWS's own answers to requests over the cap,? (and|with) their TLS handshakes/, 'nuon');
   const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
-  assert.match(cap.help, /With 0, a flood can slow your other Lambda functions too\./, 'no cap shares the account\'s capacity');
+  assert.match(cap.help, /0 means no throttle: a flood is billed in full \(see the estimate\) and can slow your other Lambda functions too\./, 'no throttle shares the account\'s capacity');
   for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) assert.match(step(file, 'removal').body, /backup of the table in your account for 35 days/, name);
   const readme = read('../README.md');
   assert.match(readme, /shares the account's Lambda capacity in that Region/);
@@ -122,7 +152,7 @@ test('the texts promise only what happens: no progress while AWS builds, every s
   assert.ok(updates.body.includes('Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.'), 'the step AWS refuses an update without');
   assert.equal(updates.items.find((i) => i.kind === 'console').label, 'Open the stack in AWS', 'the console opens the stack, not its update');
   const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
-  assert.ok(cap.help.includes('Service Quotas shows Lambda concurrent executions as 10') && cap.help.includes('(see the estimate)'), 'how to tell, and where its cost is');
+  assert.ok(cap.help.includes('A team of 20 sends under one a second.') && cap.help.includes('(see the estimate)'), 'what a team needs, and where no throttle\'s cost is');
   const team = step(cfn, 'settings').fields.find((f) => f.param === 'TeamName');
   assert.ok(team.help.includes('1 to 40 letters, digits, spaces, dots, underscores or hyphens'));
   const how = nuon.steps.find((s) => s.kind === 'text').body;

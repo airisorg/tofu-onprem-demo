@@ -106,7 +106,7 @@
  {
   "name": "Origin ignored",
   "file": "app/server.js",
-  "from": "if (host !== h.host) throw",
+  "from": "if (host !== (h.host ?? event?.requestContext?.domainName)) throw",
   "to": "if (false) throw"
  },
  {
@@ -255,16 +255,16 @@
   "to": "export const MAX_READS = 2500;"
  },
  {
-  "name": "no concurrency cap",
+  "name": "no throttle: the API lets every request through",
   "file": "deploy/cloudformation/template.mjs",
-  "from": "ReservedConcurrentExecutions: { 'Fn::If': ['CapRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
+  "from": "            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
   "to": ""
  },
  {
-  "name": "template accepts a cap of 100",
+  "name": "template accepts a throttle of 100 a second",
   "file": "deploy/cloudformation/template.mjs",
-  "from": "export const MAX_CONCURRENCY = 10;",
-  "to": "export const MAX_CONCURRENCY = 100;"
+  "from": "export const MAX_RATE = 10;",
+  "to": "export const MAX_RATE = 100;"
  },
  {
   "name": "Lambda report lines logged",
@@ -287,8 +287,8 @@
  {
   "name": "a cheaper ceiling than the calculation",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"usd_per_month\": 339.2",
-  "to": "\"usd_per_month\": 33.92"
+  "from": "\"usd_per_month\": 574.69",
+  "to": "\"usd_per_month\": 57.47"
  },
  {
   "name": "a Nuon ceiling that leaves out the installer",
@@ -423,9 +423,9 @@
   "to": "    } finally {\n      button.textContent = 'Export';"
  },
  {
-  "name": "the no-cap choice says nothing of what a new account can cost",
+  "name": "the no-throttle choice says nothing of what a new account can cost",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": "        { \"label\": \"The same with no cap of its own, in a new AWS account, which allows 10 requests at once\", \"usd_per_month\": 845.71, \"with\": \"with no cap in a new account\" },\n",
+  "from": "        { \"label\": \"The same with no throttle, in a new AWS account, which runs at most 10 Lambda functions at once\", \"usd_per_month\": 526445.71, \"with\": \"with no throttle in a new account\" },\n",
   "to": ""
  },
  {
@@ -609,16 +609,16 @@
   "to": "      const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});"
  },
  {
-  "name": "the no-cap ceiling is quoted at 100 at once, not 1,000",
+  "name": "the no-throttle ceiling leaves out what API Gateway bills",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"usd_per_month\": 52926.22",
-  "to": "\"usd_per_month\": 6983.88"
+  "from": "\"usd_per_month\": 578526.22",
+  "to": "\"usd_per_month\": 52926.22"
  },
  {
-  "name": "the ceiling does not say the cap it assumes",
+  "name": "the ceiling does not say the throttle it assumes",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": ", \"usd_per_month\": 339.2, \"with\": \"with 3 requests at once\" }",
-  "to": ", \"usd_per_month\": 339.2 }"
+  "from": ", \"usd_per_month\": 574.69, \"with\": \"with the throttle at 3 requests a second\" }",
+  "to": ", \"usd_per_month\": 574.69 }"
  },
  {
   "name": "the AWS admin's own steps speak of the AWS admin as someone else",
@@ -688,15 +688,15 @@
   "to": "method: request.method,"
  },
  {
-  "name": "the no-cap choice says nothing of the customer's other functions",
+  "name": "the no-throttle choice says nothing of the customer's other functions",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": " With 0, a flood can slow your other Lambda functions too.",
-  "to": ""
+  "from": " and can slow your other Lambda functions too.",
+  "to": "."
  },
  {
   "name": "the CloudFormation cost step leaves out what its ceilings do not count",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": " Not counted: AWS's own answers to requests over the cap, and their TLS handshakes.",
+  "from": " Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes.",
   "to": ""
  },
  {
@@ -724,15 +724,99 @@
   "to": "\"label\": \"Update the stack in AWS\""
  },
  {
-  "name": "the cap's help says neither how to tell nor where no cap's cost is",
+  "name": "the rate's help still sends a new account to 0",
   "file": "tofu/onboarding.cloudformation.json",
-  "from": "AWS refuses it where Service Quotas shows Lambda concurrent executions as 10, as in a new account: choose 0 there, then update the stack to 3 once AWS allows it. No cap can cost more (see the estimate).",
-  "to": "A new AWS account refuses it: choose 0 there, then update the stack to 3 once AWS allows it."
+  "from": "A team of 20 sends under one a second.",
+  "to": "A new AWS account refuses it: choose 0 there."
  },
  {
   "name": "the Nuon text says the vendor reads the notes",
   "file": "tofu/onboarding.nuon.json",
   "from": "could read it and your notes.",
   "to": "could read it, as they read your notes."
+ },
+ {
+  "name": "the throttle's burst left out",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+  "to": ""
+ },
+ {
+  "name": "no throttle set as a throttle of 0, which turns requests away",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
+  "to": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), 0] },"
+ },
+ {
+  "name": "reserved concurrency comes back, which a new account refuses",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "          Timeout: TIMEOUT_SECONDS,\n",
+  "to": "          Timeout: TIMEOUT_SECONDS,\n          ReservedConcurrentExecutions: 3,\n"
+ },
+ {
+  "name": "anyone may call the function, not only the API",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "Principal: 'apigateway.amazonaws.com',",
+  "to": "Principal: '*',"
+ },
+ {
+  "name": "API Gateway may call the function for any API, in any account",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "          SourceArn: sub('arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*'),\n",
+  "to": ""
+ },
+ {
+  "name": "the API sends the older payload format, which the app does not read",
+  "file": "deploy/cloudformation/template.mjs",
+  "from": "PayloadFormatVersion: '2.0'",
+  "to": "PayloadFormatVersion: '1.0'"
+ },
+ {
+  "name": "the session cookie sent as a Set-Cookie header, where API Gateway takes one string",
+  "file": "app/server.js",
+  "from": "        ...out.headers,\n      },\n      ...(out.cookies ? { cookies: out.cookies } : {}),\n",
+  "to": "        ...out.headers,\n        ...(out.cookies ? { 'Set-Cookie': out.cookies } : {}),\n      },\n"
+ },
+ {
+  "name": "an answer without isBase64Encoded",
+  "file": "app/server.js",
+  "from": "      isBase64Encoded: Boolean(out.base64),\n",
+  "to": "      ...(out.base64 ? { isBase64Encoded: true } : {}),\n"
+ },
+ {
+  "name": "a cookies item that holds two cookies is read as one",
+  "file": "app/server.js",
+  "from": ".flatMap((c) => String(c).split(/[;,]/));",
+  "to": ".flatMap((c) => String(c).split(';'));"
+ },
+ {
+  "name": "with no Host header every change is refused",
+  "file": "app/server.js",
+  "from": "(h.host ?? event?.requestContext?.domainName)",
+  "to": "h.host"
+ },
+ {
+  "name": "the ceiling counts each request once, not as the largest API Gateway takes",
+  "file": "deploy/cost.mjs",
+  "from": "export const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);",
+  "to": "export const API_STEPS_PER_REQUEST = 1;"
+ },
+ {
+  "name": "the throttled ceiling counts one run for each request a second, not each request's whole timeout",
+  "file": "deploy/cost.mjs",
+  "from": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate * TIMEOUT_SECONDS, apiPerSecond: rate });",
+  "to": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate, apiPerSecond: rate });"
+ },
+ {
+  "name": "with no throttle, the API is billed only for what Lambda answers",
+  "file": "deploy/cost.mjs",
+  "from": "atOnce, apiPerSecond: API_ACCOUNT_PER_SECOND });",
+  "to": "atOnce, apiPerSecond: Math.min(10 * atOnce, API_ACCOUNT_PER_SECOND) });"
+ },
+ {
+  "name": "the typical month leaves out API Gateway",
+  "file": "deploy/cost.mjs",
+  "from": "    ...(api ? [{ part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests }] : []),\n",
+  "to": ""
  }
 ]

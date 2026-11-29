@@ -25,7 +25,7 @@
       "body": "You can change these later by updating the stack.",
       "fields": [
         { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page. Use 1 to 40 letters, digits, spaces, dots, underscores or hyphens.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
-        { "param": "MaxConcurrentRequests", "label": "Most requests at once (0 means no cap)", "help": "Keep 3. AWS refuses it where Service Quotas shows Lambda concurrent executions as 10, as in a new account: choose 0 there, then update the stack to 3 once AWS allows it. No cap can cost more (see the estimate). With 0, a flood can slow your other Lambda functions too.", "default": "3", "choices": ["3", "0"] }
+        { "param": "MaxConcurrentRequests", "label": "Requests a second", "help": "Keep 3. AWS then lets 3 requests a second through to the notes page and asks faster ones to wait, and the page tries again. A team of 20 sends under one a second. 0 means no throttle: a flood is billed in full (see the estimate) and can slow your other Lambda functions too.", "default": "3", "choices": ["3", "0"] }
       ]
     },
     {
@@ -81,20 +81,21 @@
     {
       "kind": "cost",
       "title": "Your AWS cost",
-      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.55 a month. Limits on requests, on the table and on the number of notes cap the rest.",
+      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.59 a month. Limits on requests, on the table and on the number of notes cap the rest.",
       "lines": [
         { "label": "Team code (Secrets Manager)", "usd_per_month": 0.41, "note": "$0.40 a month for the secret, plus $0.05 per 10,000 reads of it." },
         { "label": "Notes page and API (Lambda)", "usd_per_month": 0.01, "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month." },
+        { "label": "Web address and its throttle (API Gateway)", "usd_per_month": 0.04, "note": "$1.00 per million requests, counted in steps of 512 KB. Every request to the notes page passes through it: about 42,000 a month." },
         { "label": "Notes table (DynamoDB)", "usd_per_month": 0.02, "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups." },
         { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." },
         { "label": "Data sent to your team (data transfer)", "usd_per_month": 0.1, "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free." }
       ],
-      "ceiling": { "label": "Most it can cost with 3 requests at once: every part busy at its limit all month, the table full at 5,000 notes", "usd_per_month": 339.2, "with": "with 3 requests at once" },
+      "ceiling": { "label": "Most it can cost with the throttle at 3 a second: every part busy at its limit all month, the table full at 5,000 notes", "usd_per_month": 574.69, "with": "with the throttle at 3 requests a second" },
       "other_ceilings": [
-        { "label": "The same with no cap of its own, in a new AWS account, which allows 10 requests at once", "usd_per_month": 845.71, "with": "with no cap in a new account" },
-        { "label": "The same with no cap of its own, once AWS allows the account 1,000 requests at once", "usd_per_month": 52926.22, "with": "with no cap at 1,000 at once" }
+        { "label": "The same with no throttle, in a new AWS account, which runs at most 10 Lambda functions at once", "usd_per_month": 526445.71, "with": "with no throttle in a new account" },
+        { "label": "The same with no throttle, once AWS lets the account run 1,000 Lambda functions at once", "usd_per_month": 578526.22, "with": "with no throttle at 1,000 at once" }
       ],
-      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: AWS's own answers to requests over the cap, and their TLS handshakes."
+      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes."
     }
   ]
 }

@@ -40,16 +40,23 @@ export function memoryStore() {
   };
 }
 
-/** A Node request as the event a Lambda function URL sends (payload format 2.0). */
+/** A Node request as the event API Gateway's HTTP API sends the function (payload format 2.0, the $default stage). */
 export function toEvent(req, body) {
   const url = new URL(req.url, 'http://localhost');
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : v]));
   return {
+    version: '2.0',
+    routeKey: '$default',
     rawPath: url.pathname,
     rawQueryString: url.search.slice(1),
     headers,
     cookies: headers.cookie ? headers.cookie.split(';').map((c) => c.trim()) : undefined,
-    requestContext: { http: { method: req.method, path: url.pathname, sourceIp: req.socket.remoteAddress } },
+    requestContext: {
+      domainName: headers.host ?? 'localhost',
+      http: { method: req.method, path: url.pathname, protocol: `HTTP/${req.httpVersion}`, sourceIp: req.socket.remoteAddress, userAgent: headers['user-agent'] ?? '' },
+      routeKey: '$default',
+      stage: '$default',
+    },
     body: body.toString('base64'),
     isBase64Encoded: true,
   };

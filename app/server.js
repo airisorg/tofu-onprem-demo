@@ -4,6 +4,10 @@
 // signs in with a team code that AWS generated into the account's Secrets Manager. After that the browser holds only
 // a session cookie that its scripts cannot read. Nothing here calls anything outside the account.
 //
+// Requests arrive as API Gateway's HTTP API sends them to a Lambda proxy integration, payload format 2.0, and each
+// answer goes back in that format's shape: { statusCode, headers, cookies, isBase64Encoded, body }. A Lambda function
+// URL uses the same format, so the Nuon module's function URL works unchanged.
+//
 // In AWS this file runs as index.js with the page inlined (bundle.mjs). From source, `npm start` runs it with notes
 // kept in memory (local.mjs).
 'use strict';
@@ -276,6 +280,8 @@ function createApp({
       version,
       ...(out.failure ? { error: out.failure.name, detail: String(out.failure.message).slice(0, 300) } : {}),
     });
+    // Each cookie goes in `cookies`, which API Gateway (and a function URL) sends as one Set-Cookie header each: a
+    // header's value must be one string, so `headers` could carry only one.
     return {
       statusCode: out.status,
       headers: {
@@ -285,8 +291,8 @@ function createApp({
         ...out.headers,
       },
       ...(out.cookies ? { cookies: out.cookies } : {}),
+      isBase64Encoded: Boolean(out.base64),
       body: out.body ?? '',
-      ...(out.base64 ? { isBase64Encoded: true } : {}),
     };
   }
 
@@ -332,8 +338,10 @@ function groupsOf(ip) {
   return groups.map((g) => g.replace(/^0+(?=.)/, ''));
 }
 
+// API Gateway gives each cookie as one item of `cookies`, and says it joins several Cookie headers with commas: an item
+// may hold more than one. No cookie value holds a comma or a semicolon (RFC 6265), so both split.
 function cookieOf(event, name) {
-  const all = [...(event?.cookies ?? []), ...String(event?.headers?.cookie ?? '').split(';')];
+  const all = [...(event?.cookies ?? []), String(event?.headers?.cookie ?? '')].flatMap((c) => String(c).split(/[;,]/));
   for (const c of all) {
     const at = c.indexOf('=');
     if (at > 0 && c.slice(0, at).trim() === name) return c.slice(at + 1).trim();
@@ -355,7 +363,8 @@ function crossSiteCheck(event) {
   if (origin && origin !== 'null') {
     let host = null;
     try { host = new URL(origin).host; } catch { /* not a URL */ }
-    if (host !== h.host) throw new Refusal(403, 'Changes must come from the notes page itself.');
+    // The page's own address: the Host header, or else the one API Gateway says it answered on.
+    if (host !== (h.host ?? event?.requestContext?.domainName)) throw new Refusal(403, 'Changes must come from the notes page itself.');
   }
 }
 

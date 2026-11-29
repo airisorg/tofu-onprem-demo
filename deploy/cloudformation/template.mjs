@@ -11,7 +11,13 @@ export const MAX_READS = 25;
 export const MAX_WRITES = 5;
 /** Days of point-in-time backups, the most DynamoDB keeps. The price is per GB whatever the period. */
 export const BACKUP_DAYS = 35;
-/** The function's cap on requests at once: the default, and the most the template accepts. 0 turns the cap off. */
+/** The API's throttle, in requests a second: the default, and the most the template accepts. 0 turns it off. */
+export const DEFAULT_RATE = 3;
+export const MAX_RATE = 10;
+/**
+ * The Terraform module's cap on requests at once (Lambda reserved concurrency, deploy/nuon/terraform): its default and
+ * its most. The template no longer reserves any: AWS refuses a reservation in an account allowed only 10 at once.
+ */
 export const DEFAULT_CONCURRENCY = 3;
 export const MAX_CONCURRENCY = 10;
 /** The function's size and longest run, which bound what each request can cost. */
@@ -55,14 +61,14 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         ],
         ParameterLabels: {
           TeamName: { default: 'Team name' },
-          MaxConcurrentRequests: { default: 'Most requests at once' },
+          MaxConcurrentRequests: { default: 'Requests a second' },
           TofuStatusExternalId: { default: 'Setup status id' },
         },
       },
     },
 
     Conditions: {
-      CapRequests: { 'Fn::Not': [{ 'Fn::Equals': [ref('MaxConcurrentRequests'), '0'] }] },
+      ThrottleRequests: { 'Fn::Not': [{ 'Fn::Equals': [ref('MaxConcurrentRequests'), '0'] }] },
     },
 
     Parameters: {
@@ -73,18 +79,18 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         ConstraintDescription: 'Use 1 to 40 letters, digits, spaces, dots, underscores or hyphens.',
         Description: 'Shown at the top of the notes page.',
       },
-      // Every request to the public web address costs a little, even one the app turns away. This caps how many run
-      // at once, and Lambda then also allows at most 10 times as many a second, so a flood of requests is slowed down
-      // instead of billed at full speed (deploy/cost.mjs works out the most a month can cost). AWS keeps 100 of an
-      // account's concurrent Lambda runs unreserved, so an account allowed fewer than 100 + this number (new accounts
-      // start at 10) refuses the cap; 0 turns it off, and the account's own limit applies.
+      // Every request to the public web address costs a little, even one the app turns away. The API lets this many a
+      // second through to the function (its stage throttle) and answers the rest itself with 429 Too Many Requests, so
+      // a flood of requests is slowed down instead of billed at full speed (deploy/cost.mjs works out the most a month
+      // can cost). The throttle needs no Lambda quota, so every account takes it. 0 turns it off: the account's own
+      // limits apply. The name is older than the throttle; links and updates keep using it.
       MaxConcurrentRequests: {
         Type: 'Number',
-        Default: DEFAULT_CONCURRENCY,
+        Default: DEFAULT_RATE,
         MinValue: 0,
-        MaxValue: MAX_CONCURRENCY,
-        ConstraintDescription: `Use a number from 0 to ${MAX_CONCURRENCY}.`,
-        Description: 'The most requests the app answers at once. 0 means no limit of its own: use 0 only if AWS refuses the cap, as new accounts that can run only 10 Lambda functions at once do.',
+        MaxValue: MAX_RATE,
+        ConstraintDescription: `Use a number from 0 to ${MAX_RATE}.`,
+        Description: 'The most requests a second the notes page answers: AWS asks faster ones to wait, and the page tries again. 0 means no throttle of its own.',
       },
       TofuStatusExternalId: {
         Type: 'String',
@@ -162,7 +168,8 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           Handler: 'index.handler',
           MemorySize: MEMORY_MB,
           Timeout: TIMEOUT_SECONDS,
-          ReservedConcurrentExecutions: { 'Fn::If': ['CapRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
+          // No ReservedConcurrentExecutions: an account allowed only 10 runs at once, as a new one is, refuses any.
+          // The API's throttle (AppApiStage) caps the requests instead.
           // The app writes one line per request. Lambda's own start and report lines are left out (WARN keeps only
           // its warnings): they would be most of the log bill, and the app's line already carries the time taken.
           LoggingConfig: { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: ref('AppLogGroup') },
@@ -184,20 +191,51 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           },
         },
       },
-      // A public web address. The app asks for the team code before it shows or changes any note.
-      AppFunctionUrl: {
-        Type: 'AWS::Lambda::Url',
-        Properties: { TargetFunctionArn: getAtt('AppFunction', 'Arn'), AuthType: 'NONE' },
+      // The public web address: an HTTP API, API Gateway's cheapest kind, that hands every request to the function as
+      // it comes (payload format 2.0) and sends back the function's answer. Anyone may call it; the app asks for the
+      // team code before it shows or changes any note.
+      AppApi: {
+        Type: 'AWS::ApiGatewayV2::Api',
+        Properties: {
+          Name: sub('${AWS::StackName}-app'),
+          Description: 'Shared notes by Tofu test vendor: the notes page and its API',
+          ProtocolType: 'HTTP',
+        },
       },
-      // Since October 2025 a public function URL needs two statements in the function's policy: InvokeFunctionUrl for
-      // the URL, and InvokeFunction limited to calls that arrive through a function URL. CloudFormation adds neither.
-      AppFunctionUrlPublicAccess: {
-        Type: 'AWS::Lambda::Permission',
-        Properties: { FunctionName: ref('AppFunction'), Action: 'lambda:InvokeFunctionUrl', Principal: '*', FunctionUrlAuthType: 'NONE' },
+      AppApiIntegration: {
+        Type: 'AWS::ApiGatewayV2::Integration',
+        Properties: { ApiId: ref('AppApi'), IntegrationType: 'AWS_PROXY', IntegrationUri: getAtt('AppFunction', 'Arn'), PayloadFormatVersion: '2.0' },
       },
-      AppFunctionUrlInvokeAccess: {
+      // One route for every method and path: the app answers 404 or 405 itself.
+      AppApiRoute: {
+        Type: 'AWS::ApiGatewayV2::Route',
+        Properties: { ApiId: ref('AppApi'), RouteKey: '$default', AuthorizationType: 'NONE', Target: sub('integrations/${AppApiIntegration}') },
+      },
+      // The $default stage serves the API at its own address with no path before the app's, and takes each change at
+      // once. Its throttle is the cap on requests (see MaxConcurrentRequests): a rate a second, and a burst of as many.
+      // With 0 both are left out, so the stage has no throttle of its own.
+      AppApiStage: {
+        Type: 'AWS::ApiGatewayV2::Stage',
+        DependsOn: ['AppApiRoute'],
+        Properties: {
+          ApiId: ref('AppApi'),
+          StageName: '$default',
+          AutoDeploy: true,
+          DefaultRouteSettings: {
+            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
+            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
+          },
+        },
+      },
+      // API Gateway may call the function, and only for this API: SourceArn holds it to the API's own requests.
+      AppApiInvokeAccess: {
         Type: 'AWS::Lambda::Permission',
-        Properties: { FunctionName: ref('AppFunction'), Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true },
+        Properties: {
+          FunctionName: ref('AppFunction'),
+          Action: 'lambda:InvokeFunction',
+          Principal: 'apigateway.amazonaws.com',
+          SourceArn: sub('arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*'),
+        },
       },
 
       // The vendor's only way in: read this stack's status, settings, outputs and list of parts; never the table, the
@@ -239,7 +277,8 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
     }),
 
     Outputs: {
-      AppUrl: { Description: 'Open this page and enter your team code.', Value: getAtt('AppFunctionUrl', 'FunctionUrl') },
+      // The $default stage's address is the API's own: https://<API id>.execute-api.<Region>.amazonaws.com
+      AppUrl: { Description: 'Open this page and enter your team code.', Value: getAtt('AppApi', 'ApiEndpoint') },
       Version: { Description: 'The Shared notes version this stack runs.', Value: release.app },
       TeamCodeSecretArn: { Description: 'Your team code is in this Secrets Manager secret.', Value: ref('TeamCodeSecret') },
       NotesTable: { Description: 'The DynamoDB table that holds the notes.', Value: ref('NotesTable') },

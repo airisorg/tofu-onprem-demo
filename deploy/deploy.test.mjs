@@ -12,13 +12,40 @@ import { bundle, lambdaZip } from '../app/bundle.mjs';
 import { memoryStore } from '../app/local.mjs';
 import { OUTPUTS } from './build.mjs';
 import { bucketProblems, fingerprint } from './cloudformation/release.mjs';
-import { BACKUP_DAYS, build, DEFAULT_CONCURRENCY, LATEST, MAX_CONCURRENCY, MAX_READS, MAX_WRITES, SAMPLE_CONNECTOR_ROLE_ARN, template, VERSIONS } from './cloudformation/template.mjs';
+import { BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, SAMPLE_CONNECTOR_ROLE_ARN, template, VERSIONS } from './cloudformation/template.mjs';
 import { appConfig } from './nuon/nuon.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const CONNECTOR = 'arn:aws:iam::111122223333:role/tofu-status-connector';
 
-test('the template has the nine parts, and every part waits for the status reader', () => {
+/**
+ * The template's parts as CloudFormation makes them with these parameter values: each Ref to one of them is its value,
+ * every Fn::If decided by its Condition (only Fn::Not and Fn::Equals, all the template uses), and every AWS::NoValue
+ * left out.
+ */
+function resolved(t, params) {
+  const value = (v) => (v?.Ref !== undefined && Object.hasOwn(params, v.Ref) ? params[v.Ref] : v);
+  const holds = (c) => {
+    if (c['Fn::Not']) return !holds(c['Fn::Not'][0]);
+    if (c['Fn::Equals']) return String(value(c['Fn::Equals'][0])) === String(value(c['Fn::Equals'][1]));
+    throw new Error(`unexpected condition ${JSON.stringify(c)}`);
+  };
+  const NONE = Symbol('no value');
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk).filter((x) => x !== NONE);
+    if (!v || typeof v !== 'object') return v;
+    if (v.Ref === 'AWS::NoValue') return NONE;
+    if (v.Ref !== undefined && Object.hasOwn(params, v.Ref)) return params[v.Ref];
+    if (v['Fn::If']) {
+      const [name, yes, no] = v['Fn::If'];
+      return walk(holds(t.Conditions[name]) ? yes : no);
+    }
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]).filter(([, x]) => x !== NONE));
+  };
+  return walk(t.Resources);
+}
+
+test('the template has the eleven parts, and every part waits for the status reader', () => {
   const t = template({ version: 'v1', connectorRoleArn: CONNECTOR });
   const types = Object.fromEntries(Object.entries(t.Resources).map(([id, r]) => [id, r.Type]));
   assert.deepEqual(types, {
@@ -27,9 +54,11 @@ test('the template has the nine parts, and every part waits for the status reade
     AppLogGroup: 'AWS::Logs::LogGroup',
     AppRole: 'AWS::IAM::Role',
     AppFunction: 'AWS::Lambda::Function',
-    AppFunctionUrl: 'AWS::Lambda::Url',
-    AppFunctionUrlPublicAccess: 'AWS::Lambda::Permission',
-    AppFunctionUrlInvokeAccess: 'AWS::Lambda::Permission',
+    AppApi: 'AWS::ApiGatewayV2::Api',
+    AppApiIntegration: 'AWS::ApiGatewayV2::Integration',
+    AppApiRoute: 'AWS::ApiGatewayV2::Route',
+    AppApiStage: 'AWS::ApiGatewayV2::Stage',
+    AppApiInvokeAccess: 'AWS::Lambda::Permission',
     StatusReaderRole: 'AWS::IAM::Role',
   });
   for (const [id, r] of Object.entries(t.Resources)) {
@@ -37,6 +66,7 @@ test('the template has the nine parts, and every part waits for the status reade
     else assert.ok(r.DependsOn.includes('StatusReaderRole'), id);
   }
   assert.deepEqual(t.Resources.AppFunction.DependsOn, ['StatusReaderRole', 'AppLogGroup']);
+  assert.deepEqual(t.Resources.AppApiStage.DependsOn, ['StatusReaderRole', 'AppApiRoute'], 'the stage\'s first deployment holds the route');
 });
 
 test('the vendor can only read this stack, only through its own role and the customer\'s external id', () => {
@@ -96,26 +126,58 @@ test('the table caps its reads and writes, keeps 35 days of backups, and says pl
   assert.equal(table.Properties.GlobalSecondaryIndexes, undefined, 'one key, no indexes to pay for');
 });
 
-test('the function runs the bundled app, at most 3 requests at once unless the customer sets 0, and logs one line a request', () => {
+test('the function runs the bundled app with no reserved concurrency, which a new account refuses, and logs one line a request', () => {
   const t = template({ version: 'v2' });
   const fn = t.Resources.AppFunction.Properties;
   assert.equal(fn.Code.ZipFile, bundle());
   assert.ok(Buffer.byteLength(fn.Code.ZipFile) < 4 * 1024 * 1024, 'CloudFormation takes inline code up to 4 MB');
-  assert.deepEqual(fn.ReservedConcurrentExecutions, { 'Fn::If': ['CapRequests', { Ref: 'MaxConcurrentRequests' }, { Ref: 'AWS::NoValue' }] });
-  assert.deepEqual(t.Conditions.CapRequests, { 'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'MaxConcurrentRequests' }, '0'] }] });
-  assert.deepEqual(Object.keys(t.Parameters), ['TeamName', 'MaxConcurrentRequests', 'TofuStatusExternalId']);
-  assert.deepEqual([t.Parameters.MaxConcurrentRequests.Default, t.Parameters.MaxConcurrentRequests.MaxValue], [3, 10]);
-  assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY], [3, 10]);
+  // AWS: "Specified ReservedConcurrentExecutions for function decreases account's UnreservedConcurrentExecution below
+  // its minimum value of [10]". No part of any release may reserve concurrency, or be a function URL.
+  for (const version of Object.keys(VERSIONS)) {
+    const text = JSON.stringify(template({ version }).Resources);
+    for (const gone of ['ReservedConcurrentExecutions', 'AWS::Lambda::Url', 'FunctionUrl', 'InvokeFunctionUrl']) assert.ok(!text.includes(gone), `${version}: ${gone}`);
+  }
   assert.deepEqual(fn.LoggingConfig, { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: { Ref: 'AppLogGroup' } });
   assert.deepEqual(Object.keys(fn.Environment.Variables).sort(), ['APP_VERSION', 'TABLE_NAME', 'TEAM_CODE_SECRET_ARN', 'TEAM_NAME']);
-  assert.equal(t.Resources.AppFunctionUrl.Properties.AuthType, 'NONE');
-  assert.deepEqual(
-    [t.Resources.AppFunctionUrlPublicAccess.Properties, t.Resources.AppFunctionUrlInvokeAccess.Properties],
-    [
-      { FunctionName: { Ref: 'AppFunction' }, Action: 'lambda:InvokeFunctionUrl', Principal: '*', FunctionUrlAuthType: 'NONE' },
-      { FunctionName: { Ref: 'AppFunction' }, Action: 'lambda:InvokeFunction', Principal: '*', InvokedViaFunctionUrl: true },
-    ],
-  );
+});
+
+test('the web address is an HTTP API that hands every request to the function as payload format 2.0, and only it may call the function', () => {
+  const r = template({ version: 'v2' }).Resources;
+  assert.deepEqual(r.AppApi.Properties, { Name: { 'Fn::Sub': '${AWS::StackName}-app' }, Description: 'Shared notes by Tofu test vendor: the notes page and its API', ProtocolType: 'HTTP' });
+  assert.deepEqual(r.AppApiIntegration.Properties, { ApiId: { Ref: 'AppApi' }, IntegrationType: 'AWS_PROXY', IntegrationUri: { 'Fn::GetAtt': ['AppFunction', 'Arn'] }, PayloadFormatVersion: '2.0' });
+  // One route for every method and path, open to anyone: the app asks for the team code itself.
+  assert.deepEqual(r.AppApiRoute.Properties, { ApiId: { Ref: 'AppApi' }, RouteKey: '$default', AuthorizationType: 'NONE', Target: { 'Fn::Sub': 'integrations/${AppApiIntegration}' } });
+  assert.deepEqual([r.AppApiStage.Properties.ApiId, r.AppApiStage.Properties.StageName, r.AppApiStage.Properties.AutoDeploy], [{ Ref: 'AppApi' }, '$default', true]);
+  // The function's only permission: API Gateway, for this API's own requests, and nobody else.
+  const permissions = Object.values(r).filter((x) => x.Type === 'AWS::Lambda::Permission').map((x) => x.Properties);
+  assert.deepEqual(permissions, [{
+    FunctionName: { Ref: 'AppFunction' },
+    Action: 'lambda:InvokeFunction',
+    Principal: 'apigateway.amazonaws.com',
+    SourceArn: { 'Fn::Sub': 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*' },
+  }]);
+  // The status job reads every output; the notes page's address is now the API's.
+  const outputs = template({ version: 'v2' }).Outputs;
+  assert.deepEqual(Object.keys(outputs), ['AppUrl', 'Version', 'TeamCodeSecretArn', 'NotesTable', 'Region']);
+  assert.deepEqual(outputs.AppUrl.Value, { 'Fn::GetAtt': ['AppApi', 'ApiEndpoint'] });
+});
+
+test('the API lets 3 requests a second through unless the customer sets 0, which leaves the stage with no throttle at all', () => {
+  const t = template({ version: 'v2' });
+  assert.deepEqual(Object.keys(t.Parameters), ['TeamName', 'MaxConcurrentRequests', 'TofuStatusExternalId']);
+  const p = t.Parameters.MaxConcurrentRequests;
+  assert.deepEqual([p.Type, p.Default, p.MinValue, p.MaxValue], ['Number', 3, 0, 10]);
+  assert.deepEqual([DEFAULT_RATE, MAX_RATE], [3, 10]);
+  assert.match(p.Description, /requests a second/);
+  assert.equal(t.Metadata['AWS::CloudFormation::Interface'].ParameterLabels.MaxConcurrentRequests.default, 'Requests a second');
+  assert.deepEqual(t.Conditions, { ThrottleRequests: { 'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'MaxConcurrentRequests' }, '0'] }] } });
+  const settings = (value) => resolved(t, { MaxConcurrentRequests: value }).AppApiStage.Properties.DefaultRouteSettings;
+  assert.deepEqual(settings('3'), { ThrottlingRateLimit: '3', ThrottlingBurstLimit: '3' });
+  assert.deepEqual(settings('10'), { ThrottlingRateLimit: '10', ThrottlingBurstLimit: '10' });
+  assert.deepEqual(settings('0'), {}, 'no rate and no burst: the stage has no throttle of its own');
+  // The setting feeds the throttle and nothing else.
+  const uses = Object.entries(t.Resources).filter(([, x]) => JSON.stringify(x).includes('"MaxConcurrentRequests"')).map(([id]) => id);
+  assert.deepEqual(uses, ['AppApiStage']);
 });
 
 test('v1 and v2 differ only in the app version; v3 adds a layer that does not exist', () => {
@@ -186,7 +248,9 @@ test('the bundled index.js runs on its own and serves the same page as the sourc
   }
 });
 
-test('the Terraform module makes the same app as the template, with the same limits and permissions', () => {
+// The module still gives the function a function URL and caps requests at once with reserved concurrency (its default
+// is checked below); only the template moved to an API throttle, so that part differs on purpose.
+test('the Terraform module makes the same app as the template, with the same table, function and permissions', () => {
   const tf = read('./nuon/terraform/main.tf');
   const t = template({ version: 'v2' });
   assert.match(tf, new RegExp(`max_read_request_units\\s*=\\s*${MAX_READS}\\b`));
@@ -208,7 +272,8 @@ test('the Terraform module makes the same app as the template, with the same lim
   assert.match(tf, /logging_config \{\s*log_format\s*= "JSON"\s*application_log_level = "INFO"\s*system_log_level\s*= "WARN"\s*log_group\s*= aws_cloudwatch_log_group\.app\.name\s*\}/);
   const vars = read('./nuon/terraform/variables.tf');
   assert.match(vars, new RegExp(`variable "max_concurrent_requests" \\{[^}]*default\\s*= ${DEFAULT_CONCURRENCY}\\n`));
-  assert.ok(vars.includes(`var.max_concurrent_requests <= ${MAX_CONCURRENCY} `), 'the module accepts the same most as the template');
+  assert.ok(vars.includes(`var.max_concurrent_requests <= ${MAX_CONCURRENCY} `), 'the module accepts the most it says');
+  assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY], [3, 10]);
 });
 
 test('the module takes only one secret\'s ARN for the team code, never a wildcard that would let the app read every secret', () => {

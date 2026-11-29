@@ -59,7 +59,7 @@
       if (res.ok) return res.json();
       const data = await res.json().catch(() => null);
       if (res.status === 401 && path !== '/api/session') showSignIn('Your session ended. Enter the team code again.');
-      // AWS answers 429 itself, without the app's words, when every request the app may run at once is taken.
+      // AWS answers 429 itself, without the app's words, when requests come faster than the API's throttle lets through.
       const busy = res.status === 429 || res.status === 503;
       throw new Problem(res.status, data?.error ?? (busy ? BUSY : 'Something went wrong. Try again.'));
     }

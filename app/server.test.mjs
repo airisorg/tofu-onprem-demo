@@ -1,5 +1,6 @@
 // The notes app's server: sign-in, the session cookie, what it accepts, what it answers and what it logs. Each test
-// drives createApp() the way Lambda does, with notes in memory, a fixed team code and a clock the test moves.
+// drives createApp() the way Lambda does behind the stack's API Gateway HTTP API, with notes in memory, a fixed team
+// code and a clock the test moves.
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -11,8 +12,38 @@ const require = createRequire(import.meta.url);
 const { createApp, limits } = require('./server.js');
 
 const CODE = 'sample-team-code-for-tests';
-const HOST = 'abc123example.lambda-url.us-east-2.on.aws';
+const HOST = 'a1b2c3d4e5.execute-api.us-east-2.amazonaws.com';
 const FUNCTION_ARN = 'arn:aws:lambda:us-east-2:123456789012:function:shared-notes-app';
+
+/**
+ * One request as API Gateway's HTTP API hands it to a Lambda proxy integration: payload format 2.0, the $default
+ * route and stage, header names in lower case, each cookie an item of `cookies`, and the body as text unless
+ * isBase64Encoded says it is base64. The fields are those of AWS's own example event.
+ */
+function apiEvent({ method, rawPath, rawQueryString = '', headers = {}, cookies, body, isBase64Encoded = false, ip = '198.51.100.20', host = HOST }) {
+  return {
+    version: '2.0',
+    routeKey: '$default',
+    rawPath,
+    rawQueryString,
+    ...(cookies ? { cookies } : {}),
+    headers,
+    requestContext: {
+      accountId: '123456789012',
+      apiId: host.split('.')[0],
+      domainName: host,
+      domainPrefix: host.split('.')[0],
+      http: { method, path: rawPath, protocol: 'HTTP/1.1', sourceIp: ip, userAgent: 'Mozilla/5.0 (sample)' },
+      requestId: 'Sample-Request-Id=',
+      routeKey: '$default',
+      stage: '$default',
+      time: '27/Nov/2026:12:00:00 +0000',
+      timeEpoch: Date.UTC(2026, 10, 27, 12),
+    },
+    ...(body === undefined ? {} : { body }),
+    isBase64Encoded,
+  };
+}
 const ENV = {
   APP_VERSION: 'v2',
   TEAM_NAME: 'Example team',
@@ -34,20 +65,20 @@ function setup({ env = ENV, local = false, store = memoryStore(), code = CODE } 
     readTeamCode: async () => { t.reads += 1; return t.code; },
   });
   t.cookie = null;
-  /** One request, as a Lambda function URL sends it. A session cookie the app sets is kept for the next request. */
+  /** One request, as the API sends it (apiEvent). A session cookie the app sets is kept for the next request. */
   t.call = async (method, path, { body, headers = {}, cookie = t.cookie, raw, ip } = {}) => {
     const h = { host: HOST, ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...headers };
     if (method !== 'GET' && !('sec-fetch-site' in h)) h['sec-fetch-site'] = 'same-origin';
     const [rawPath, rawQueryString = ''] = path.split('?');
-    const out = await t.app.handle({
+    const out = await t.app.handle(apiEvent({
+      method,
       rawPath,
       rawQueryString,
       headers: h,
       cookies: cookie ? [cookie] : undefined,
-      requestContext: { http: { method, ...(ip ? { sourceIp: ip } : {}) } },
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
-      isBase64Encoded: false,
-    }, { invokedFunctionArn: FUNCTION_ARN });
+      ...(ip ? { ip } : {}),
+    }), { invokedFunctionArn: FUNCTION_ARN });
     const set = out.cookies?.[0];
     if (set) t.cookie = set.split(';')[0].endsWith('=') ? null : set.split(';')[0];
     const type = out.headers['Content-Type'] ?? '';
@@ -99,6 +130,63 @@ test('the right code signs in with a cookie scripts cannot read; a wrong one is 
   // Spaces around a pasted code are fine.
   const t2 = setup();
   assert.equal((await t2.call('POST', '/api/session', { body: { code: `  ${CODE}\n` } })).statusCode, 204);
+});
+
+test('each answer is in the proxy shape API Gateway reads, and a cookie goes only in `cookies`, with every flag as before', async () => {
+  const t = setup();
+  const shape = (res) => Object.keys(res).filter((k) => k !== 'data').sort();
+  const signIn = await t.signIn();
+  assert.deepEqual(shape(signIn), ['body', 'cookies', 'headers', 'isBase64Encoded', 'statusCode']);
+  // API Gateway sends each item of `cookies` as one Set-Cookie header. A header's value must be one string.
+  assert.equal(signIn.cookies.length, 1);
+  assert.match(signIn.cookies[0], new RegExp(`^__Host-notes_session=[0-9a-z]+\\.[A-Za-z0-9_-]{43}; Path=/; Max-Age=${limits.SESSION_DAYS * 86400}; HttpOnly; SameSite=Strict; Secure$`));
+  const answers = [signIn, await t.call('GET', '/api/notes'), await t.call('GET', '/'), await t.call('GET', '/api/nothing'), await t.call('POST', '/api/notes', { body: { text: 'x' } })];
+  for (const res of answers) {
+    assert.ok(!Object.keys(res.headers).some((k) => k.toLowerCase() === 'set-cookie'), 'never a Set-Cookie header');
+    assert.equal(typeof res.statusCode, 'number');
+    assert.equal(typeof res.body, 'string');
+    for (const [name, value] of Object.entries(res.headers)) assert.equal(typeof value, 'string', name);
+  }
+  assert.deepEqual(answers.map((res) => res.isBase64Encoded), [false, false, true, false, false], 'only the compressed page is base64');
+  assert.deepEqual(shape(answers[1]), ['body', 'headers', 'isBase64Encoded', 'statusCode'], 'no cookies item when none is set');
+  const signOut = await t.call('DELETE', '/api/session');
+  assert.deepEqual(signOut.cookies, ['__Host-notes_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure']);
+});
+
+test('a Lambda function URL\'s event, the same format 2.0, still works: the Nuon module serves the app through one', async () => {
+  const host = 'abc123example.lambda-url.us-east-2.on.aws';
+  const app = createApp({ env: ENV, store: memoryStore(), now: () => Date.UTC(2026, 10, 27, 12), log: () => {}, readTeamCode: async () => CODE });
+  const call = (method, rawPath, { body, cookie } = {}) => app.handle(apiEvent({
+    method,
+    rawPath,
+    host,
+    headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: `https://${host}` },
+    cookies: cookie ? [cookie] : undefined,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }), { invokedFunctionArn: FUNCTION_ARN });
+  const signIn = await call('POST', '/api/session', { body: { code: CODE } });
+  assert.equal(signIn.statusCode, 204);
+  const cookie = signIn.cookies[0].split(';')[0];
+  assert.equal((await call('POST', '/api/notes', { body: { text: 'Through a function URL' }, cookie })).statusCode, 201);
+  assert.deepEqual(JSON.parse((await call('GET', '/api/notes', { cookie })).body).notes.map((n) => n.text), ['Through a function URL']);
+});
+
+test('with no Host header, a change is held to the address API Gateway says it answered on', async () => {
+  const t = setup();
+  await t.signIn();
+  const add = (origin) => t.call('POST', '/api/notes', { headers: { host: undefined, origin }, body: { text: 'From the page' } });
+  assert.equal((await add(`https://${HOST}`)).statusCode, 201);
+  assert.equal((await add('https://evil.example.com')).statusCode, 403);
+});
+
+test('a cookies item that holds several cookies, as API Gateway may join them with commas, still finds the session', async () => {
+  const t = setup();
+  await t.signIn();
+  const session = t.cookie;
+  for (const joined of [`theme=dark, ${session}`, `${session},theme=dark`, `theme=dark; ${session}`]) {
+    assert.equal((await t.call('GET', '/api/session', { cookie: joined })).statusCode, 200, joined);
+  }
+  assert.equal((await t.call('GET', '/api/session', { cookie: `theme=dark, x${session}` })).statusCode, 401, 'only a whole name matches');
 });
 
 test('on this computer the cookie drops Secure and the __Host- prefix, because http://localhost is not https', async () => {
