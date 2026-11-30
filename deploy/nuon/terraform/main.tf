@@ -136,8 +136,10 @@ resource "aws_apigatewayv2_route" "app" {
 }
 
 # The $default stage serves the API at its own address with no path before the app's, and takes each change at once.
-# Its throttle is the cap on requests (max_concurrent_requests): a rate a second, and a burst of as many. With 0 the
-# block is left out, so the stage has no throttle of its own.
+# Its throttle is the cap on requests (max_concurrent_requests): a rate a second, and a burst of as many. API Gateway
+# applies it only when the $default route carries it (route_settings): a live test let 20 of 20 requests at once
+# through a stage default of 3 alone. The stage default holds the same numbers, so the console shows them there too.
+# With 0 both blocks are left out, so the stage has no throttle of its own.
 resource "aws_apigatewayv2_stage" "app" {
   api_id      = aws_apigatewayv2_api.app.id
   name        = "$default"
@@ -148,6 +150,15 @@ resource "aws_apigatewayv2_stage" "app" {
     content {
       throttling_rate_limit  = default_route_settings.value
       throttling_burst_limit = default_route_settings.value
+    }
+  }
+
+  dynamic "route_settings" {
+    for_each = var.max_concurrent_requests == 0 ? [] : [var.max_concurrent_requests]
+    content {
+      route_key              = "$default"
+      throttling_rate_limit  = route_settings.value
+      throttling_burst_limit = route_settings.value
     }
   }
 

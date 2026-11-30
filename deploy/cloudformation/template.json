@@ -170,32 +170,6 @@
             ]
           }
         },
-        "WebAuthnRelyingPartyID": {
-          "Fn::Join": [
-            "",
-            [
-              "notes-",
-              {
-                "Fn::Select": [
-                  2,
-                  {
-                    "Fn::Split": [
-                      "/",
-                      {
-                        "Ref": "AWS::StackId"
-                      }
-                    ]
-                  }
-                ]
-              },
-              ".auth.",
-              {
-                "Ref": "AWS::Region"
-              },
-              ".amazoncognito.com"
-            ]
-          ]
-        },
         "WebAuthnUserVerification": "preferred",
         "EmailConfiguration": {
           "EmailSendingAccount": "DEVELOPER",
@@ -538,6 +512,32 @@
                 "Ref": "AWS::NoValue"
               }
             ]
+          }
+        },
+        "RouteSettings": {
+          "$default": {
+            "ThrottlingRateLimit": {
+              "Fn::If": [
+                "ThrottleRequests",
+                {
+                  "Ref": "MaxConcurrentRequests"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            "ThrottlingBurstLimit": {
+              "Fn::If": [
+                "ThrottleRequests",
+                {
+                  "Ref": "MaxConcurrentRequests"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            }
           }
         }
       }

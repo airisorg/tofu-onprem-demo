@@ -58,10 +58,17 @@ const ref = (name) => ({ Ref: name });
  */
 const STACK_UUID = { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] };
 const SIGN_IN_PREFIX = { 'Fn::Join': ['', ['notes-', STACK_UUID]] };
-const SIGN_IN_HOST = { 'Fn::Join': ['', ['notes-', STACK_UUID, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] };
 const getAtt = (resource, attribute) => ({ 'Fn::GetAtt': [resource, attribute] });
 const sub = (text) => ({ 'Fn::Sub': text });
 const policy = (...Statement) => ({ Version: '2012-10-17', Statement });
+/**
+ * The API's throttle (MaxConcurrentRequests): that many requests a second, and a burst of as many. With 0 the
+ * ThrottleRequests condition is false and both numbers are left out. A new object each time it is used.
+ */
+const throttle = () => ({
+  ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
+  ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
+});
 
 /** The template for one release. appCode is the bundled app (app/bundle.mjs), inlined as the function's code. */
 export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN, appCode = bundle() }) {
@@ -154,10 +161,12 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
       },
 
       // Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs. Staff sign in
-      // with a code Cognito emails them (EMAIL_OTP). Passkeys (WEB_AUTHN) are switched on for a later release, with
-      // the sign-in domain below as their relying party. PASSWORD stays in the list, as Cognito's choice-based sign-in
-      // keeps it, but nobody is given a password, and only an admin can reset one. Only an admin adds people: nobody
-      // signs themselves up. Deleting the stack deletes the pool and everyone in it.
+      // with a code Cognito emails them (EMAIL_OTP). Passkeys (WEB_AUTHN) are switched on for a later release. They
+      // set no relying-party id: AWS takes at most 63 characters there, this pool's sign-in domain (below) is 75 long,
+      // and that failed the first live install; with a prefix domain alone, none is needed (tried live, 11-30).
+      // PASSWORD stays in the list, as Cognito's choice-based sign-in keeps it, but nobody is given a password, and
+      // only an admin can reset one. Only an admin adds people: nobody signs themselves up. Deleting the stack deletes
+      // the pool and everyone in it.
       StaffUserPool: {
         Type: 'AWS::Cognito::UserPool',
         Properties: {
@@ -170,7 +179,6 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
           AccountRecoverySetting: { RecoveryMechanisms: [{ Name: 'admin_only', Priority: 1 }] },
           Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },
-          WebAuthnRelyingPartyID: SIGN_IN_HOST,
           WebAuthnUserVerification: 'preferred',
           // Emailed codes need SES: Cognito's own sender cannot send them. Cognito sends through SES in this account,
           // from the sender below, and makes its own service-linked role in the account to do so. SES sends nothing
@@ -314,7 +322,9 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
       },
       // The $default stage serves the API at its own address with no path before the app's, and takes each change at
       // once. Its throttle is the cap on requests (see MaxConcurrentRequests): a rate a second, and a burst of as many.
-      // With 0 both are left out, so the stage has no throttle of its own.
+      // API Gateway applies it only when the $default route carries it (RouteSettings): a live test let 20 of 20
+      // requests at once through a stage default of 3 alone. The stage default holds the same numbers, so the console
+      // shows them there too. With 0 the rate and the burst are left out of both, so the stage has no throttle of its own.
       AppApiStage: {
         Type: 'AWS::ApiGatewayV2::Stage',
         DependsOn: ['AppApiRoute'],
@@ -322,10 +332,8 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           ApiId: ref('AppApi'),
           StageName: '$default',
           AutoDeploy: true,
-          DefaultRouteSettings: {
-            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
-            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },
-          },
+          DefaultRouteSettings: throttle(),
+          RouteSettings: { '$default': throttle() },
         },
       },
       // API Gateway may call the function, and only for this API: SourceArn holds it to the API's own requests.

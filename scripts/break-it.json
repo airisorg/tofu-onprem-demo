@@ -178,7 +178,19 @@
   {
     "name": "no throttle: the API lets every request through",
     "file": "deploy/cloudformation/template.mjs",
-    "from": "            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+    "from": "  ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+    "to": ""
+  },
+  {
+    "name": "the route throttle left out: only the stage default, which API Gateway does not apply to the $default route",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "          RouteSettings: { '$default': throttle() },\n",
+    "to": ""
+  },
+  {
+    "name": "the stage default left out, so the console shows no throttle on the stage",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "          DefaultRouteSettings: throttle(),\n",
     "to": ""
   },
   {
@@ -228,6 +240,24 @@
     "file": "deploy/nuon/terraform/main.tf",
     "from": "      throttling_rate_limit  = default_route_settings.value",
     "to": "      throttling_rate_limit  = 3"
+  },
+  {
+    "name": "the Nuon route throttle stops reading the request setting",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "      throttling_rate_limit  = route_settings.value",
+    "to": "      throttling_rate_limit  = 3"
+  },
+  {
+    "name": "the Nuon route throttle left out: only the stage default, which API Gateway does not apply to the $default route",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  dynamic \"route_settings\" {\n    for_each = var.max_concurrent_requests == 0 ? [] : [var.max_concurrent_requests]\n    content {\n      route_key              = \"$default\"\n      throttling_rate_limit  = route_settings.value\n      throttling_burst_limit = route_settings.value\n    }\n  }\n\n",
+    "to": ""
+  },
+  {
+    "name": "the Nuon route throttle stays when the setting is 0, a throttle of 0 that turns every request away",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  dynamic \"route_settings\" {\n    for_each = var.max_concurrent_requests == 0 ? [] : [var.max_concurrent_requests]",
+    "to": "  dynamic \"route_settings\" {\n    for_each = [var.max_concurrent_requests]"
   },
   {
     "name": "the Nuon launch asks the admin to raise the Lambda quota again",
@@ -454,8 +484,8 @@
   {
     "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
     "file": "app/server.js",
-    "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
-    "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
+    "from": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+    "to": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${n.text}\\n`;"
   },
   {
     "name": "export: the fence is three backticks, whatever runs of them the note holds",
@@ -574,7 +604,7 @@
   {
     "name": "the throttle's burst left out",
     "file": "deploy/cloudformation/template.mjs",
-    "from": "            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+    "from": "  ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
     "to": ""
   },
   {
@@ -830,10 +860,10 @@
     "to": "AdminCreateUserConfig: { AllowAdminCreateUserOnly: false },"
   },
   {
-    "name": "the passkeys' relying party is not the sign-in domain",
+    "name": "the passkeys get a relying-party id longer than CloudFormation takes",
     "file": "deploy/cloudformation/template.mjs",
-    "from": "WebAuthnRelyingPartyID: SIGN_IN_HOST,",
-    "to": "WebAuthnRelyingPartyID: 'example.com',"
+    "from": "WebAuthnUserVerification: 'preferred',",
+    "to": "WebAuthnRelyingPartyID: { 'Fn::Join': ['', ['notes-', STACK_UUID, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] }, WebAuthnUserVerification: 'preferred',"
   },
   {
     "name": "managed login comes back as the old hosted pages",

@@ -105,7 +105,6 @@ test('the user pool: Essentials, sign-in by emailed code (passkeys switched on, 
     AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
     AccountRecoverySetting: { RecoveryMechanisms: [{ Name: 'admin_only', Priority: 1 }] },
     Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },
-    WebAuthnRelyingPartyID: { 'Fn::Join': ['', ['notes-', { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] }, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] },
     WebAuthnUserVerification: 'preferred',
     DeletionProtection: 'INACTIVE',
   });
@@ -118,7 +117,7 @@ test('the user pool: Essentials, sign-in by emailed code (passkeys switched on, 
   });
 });
 
-test('the sign-in domain is a Cognito prefix domain on managed login 2, named from the stack\'s own id, and is the passkeys\' relying party', () => {
+test('the sign-in domain is a Cognito prefix domain on managed login 2, named from the stack\'s own id, and the pool names no passkey relying party', () => {
   const r = template({ version: 'v2' }).Resources;
   assert.deepEqual(r.StaffSignInDomain.Properties, { UserPoolId: { Ref: 'StaffUserPool' }, Domain: { 'Fn::Join': ['', ['notes-', { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] }]] }, ManagedLoginVersion: 2 });
   const prefix = joined(r.StaffSignInDomain.Properties.Domain);
@@ -128,9 +127,12 @@ test('the sign-in domain is a Cognito prefix domain on managed login 2, named fr
   assert.ok(!/aws|amazon|cognito/.test(prefix));
   // A stack id's last part is always 36 lowercase hex digits and hyphens: every stack's prefix fits.
   assert.equal(joined(r.StaffSignInDomain.Properties.Domain, { 'AWS::StackId': 'arn:aws-us-gov:cloudformation:us-gov-west-1:111122223333:stack/A-Very-Long-Stack-Name-With-Capitals/ffffffff-ffff-ffff-ffff-ffffffffffff' }).length, 42);
-  const rp = joined(r.StaffUserPool.Properties.WebAuthnRelyingPartyID);
-  assert.equal(rp, `${prefix}.auth.us-east-2.amazoncognito.com`, 'the relying party is the domain itself');
-  assert.ok(rp.length <= 127, 'RelyingPartyIdType');
+  // No relying-party id: the domain's full name (prefix + .auth.<Region>.amazoncognito.com) is 75 characters in
+  // us-east-2, CloudFormation's schema for this property takes at most 63, and the first live install failed on it
+  // ("#/WebAuthnRelyingPartyID: expected maxLength: 63, actual: 75", 11-30). The API's own type allows 127, so a
+  // test against that limit passed. With a prefix domain alone, AWS needs none (a pool made live without one, 11-30).
+  assert.equal(`${prefix}.auth.us-east-2.amazoncognito.com`.length, 75);
+  assert.equal(Object.hasOwn(r.StaffUserPool.Properties, 'WebAuthnRelyingPartyID'), false);
   assert.deepEqual(r.StaffSignInBranding.Properties, { UserPoolId: { Ref: 'StaffUserPool' }, ClientId: { Ref: 'StaffAppClient' }, UseCognitoProvidedValues: true });
 });
 
@@ -300,10 +302,14 @@ test('the API lets 3 requests a second through unless the customer sets 0, which
   assert.match(p.Description, /requests a second/);
   assert.equal(t.Metadata['AWS::CloudFormation::Interface'].ParameterLabels.MaxConcurrentRequests.default, 'Requests a second');
   assert.deepEqual(t.Conditions, { ThrottleRequests: { 'Fn::Not': [{ 'Fn::Equals': [{ Ref: 'MaxConcurrentRequests' }, '0'] }] } });
-  const settings = (value) => resolved(t, { MaxConcurrentRequests: value }).AppApiStage.Properties.DefaultRouteSettings;
-  assert.deepEqual(settings('3'), { ThrottlingRateLimit: '3', ThrottlingBurstLimit: '3' });
-  assert.deepEqual(settings('10'), { ThrottlingRateLimit: '10', ThrottlingBurstLimit: '10' });
-  assert.deepEqual(settings('0'), {}, 'no rate and no burst: the stage has no throttle of its own');
+  // The $default route carries the throttle, as API Gateway applies it: a live test let 20 of 20 requests at once
+  // through a stage default of 3 alone, and turned 16 of 40 away once the route had it too. The stage default holds
+  // the same numbers. The whole stage is pinned, so no other route or setting can come in beside them.
+  const stage = (value) => resolved(t, { MaxConcurrentRequests: value }).AppApiStage.Properties;
+  const shape = (limits) => ({ ApiId: { Ref: 'AppApi' }, StageName: '$default', AutoDeploy: true, DefaultRouteSettings: limits, RouteSettings: { '$default': limits } });
+  assert.deepEqual(stage('3'), shape({ ThrottlingRateLimit: '3', ThrottlingBurstLimit: '3' }));
+  assert.deepEqual(stage('10'), shape({ ThrottlingRateLimit: '10', ThrottlingBurstLimit: '10' }));
+  assert.deepEqual(stage('0'), shape({}), 'no rate and no burst on the route or the stage: the stage has no throttle of its own');
   // The setting feeds the throttle and nothing else.
   const uses = Object.entries(t.Resources).filter(([, x]) => JSON.stringify(x).includes('"MaxConcurrentRequests"')).map(([id]) => id);
   assert.deepEqual(uses, ['AppApiStage']);
@@ -444,13 +450,19 @@ test('no part of the Nuon path reserves Lambda capacity or uses a function URL, 
       assert.ok(!text.includes(gone), `${name} still has ${gone}`);
     }
   }
-  // The setting feeds the throttle and nothing else: the dynamic block reads it twice (the 0 test and the value),
-  // and no other part of the module does. 0 leaves the block out, so the stage has no throttle of its own.
+  // The setting feeds the throttle and nothing else: the stage's two dynamic blocks read it twice each (the 0 test and
+  // the value), and no other part of the module does. The $default route's block is the throttle API Gateway applies
+  // (a live test let 20 of 20 requests at once through the stage default alone); the stage default holds the same
+  // numbers. 0 leaves both blocks out, so the stage has no throttle of its own.
   const stage = /resource "aws_apigatewayv2_stage" "app" \{[\s\S]*?\n\}/.exec(tf)[0];
-  assert.equal(stage.split('var.max_concurrent_requests').length - 1, 2, 'the stage reads the setting');
-  assert.equal(tf.split('var.max_concurrent_requests').length - 1, 2, 'and nothing else does');
-  assert.match(stage, /for_each = var\.max_concurrent_requests == 0 \? \[\] : \[var\.max_concurrent_requests\]/);
-  assert.match(stage, /throttling_rate_limit\s+= default_route_settings\.value\n\s*throttling_burst_limit = default_route_settings\.value/, 'a rate a second and a burst of as many');
+  assert.equal(stage.split('var.max_concurrent_requests').length - 1, 4, 'the stage reads the setting, twice in each of its two blocks');
+  assert.equal(tf.split('var.max_concurrent_requests').length - 1, 4, 'and nothing else does');
+  assert.equal(stage.split('dynamic "').length - 1, 2, 'two blocks: the stage default and the $default route');
+  // Each block, line by line (spacing aside): left out at 0, else a rate a second and a burst of as many, and nothing more.
+  const block = (name) => new RegExp(`dynamic "${name}" \\{\\s*for_each = var\\.max_concurrent_requests == 0 \\? \\[\\] : \\[var\\.max_concurrent_requests\\]\\s*content \\{\\s*([^{}]*?)\\s*\\}\\s*\\}`)
+    .exec(stage)?.[1].split('\n').map((line) => line.trim().replace(/\s+=\s+/, ' = '));
+  assert.deepEqual(block('default_route_settings'), ['throttling_rate_limit = default_route_settings.value', 'throttling_burst_limit = default_route_settings.value']);
+  assert.deepEqual(block('route_settings'), ['route_key = "$default"', 'throttling_rate_limit = route_settings.value', 'throttling_burst_limit = route_settings.value']);
   // The page opens at the API's own address, as the template's does, and the list of parts keeps CloudFormation's names.
   assert.match(outputs, /output "app_url" \{[\s\S]*?value\s+= aws_apigatewayv2_api\.app\.api_endpoint/);
   assert.match(outputs, /\{ type = "AWS::ApiGatewayV2::Api", id = aws_apigatewayv2_api\.app\.id \}/);
