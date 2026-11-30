@@ -248,8 +248,8 @@ test('the bundled index.js runs on its own and serves the same page as the sourc
   }
 });
 
-// The module still gives the function a function URL and caps requests at once with reserved concurrency (its default
-// is checked below); only the template moved to an API throttle, so that part differs on purpose.
+// Both ways of shipping now make the same app by the same means: an HTTP API whose stage throttle caps requests a
+// second, so nothing reserves Lambda capacity, which a new account refuses.
 test('the Terraform module makes the same app as the template, with the same table, function and permissions', () => {
   const tf = read('./nuon/terraform/main.tf');
   const t = template({ version: 'v2' });
@@ -257,7 +257,6 @@ test('the Terraform module makes the same app as the template, with the same tab
   assert.match(tf, new RegExp(`max_write_request_units\\s*=\\s*${MAX_WRITES}\\b`));
   assert.match(tf, new RegExp(`recovery_period_in_days\\s*=\\s*${BACKUP_DAYS}\\b`));
   assert.match(tf, /billing_mode\s*=\s*"PAY_PER_REQUEST"/);
-  assert.match(tf, /authorization_type\s*=\s*"NONE"/);
   for (const s of t.Resources.AppRole.Properties.Policies[0].PolicyDocument.Statement) {
     const actions = [s.Action].flat().map((a) => `"${a}"`).join(', ');
     assert.ok(tf.includes(`Sid = "${s.Sid}", Effect = "Allow", Action = ${Array.isArray(s.Action) ? `[${actions}]` : actions}`), s.Sid);
@@ -268,12 +267,55 @@ test('the Terraform module makes the same app as the template, with the same tab
   }
   assert.match(tf, /architectures\s*=\s*\["arm64"\]/);
   for (const name of Object.keys(fn.Environment.Variables)) assert.match(tf, new RegExp(`\\b${name}\\s*=`), name);
-  assert.match(tf, /reserved_concurrent_executions = var\.max_concurrent_requests == 0 \? -1 : var\.max_concurrent_requests/);
   assert.match(tf, /logging_config \{\s*log_format\s*= "JSON"\s*application_log_level = "INFO"\s*system_log_level\s*= "WARN"\s*log_group\s*= aws_cloudwatch_log_group\.app\.name\s*\}/);
+  // The web address, as the template builds it: an HTTP API that proxies every request to the function as payload
+  // format 2.0, one $default route open to anyone, a $default stage, and one permission for this API's requests only.
+  assert.match(tf, /resource "aws_apigatewayv2_api" "app" \{\s*name\s+= "\$\{local\.name\}-app"\s*description\s+= "Shared notes by Tofu test vendor: the notes page and its API"\s*protocol_type = "HTTP"\s*\}/);
+  assert.match(tf, /resource "aws_apigatewayv2_integration" "app" \{[\s\S]*?integration_type\s+= "AWS_PROXY"[\s\S]*?integration_uri\s+= aws_lambda_function\.app\.invoke_arn[\s\S]*?payload_format_version = "2\.0"[\s\S]*?\n\}/);
+  assert.match(tf, /resource "aws_apigatewayv2_route" "app" \{[\s\S]*?route_key\s+= "\$default"[\s\S]*?authorization_type = "NONE"[\s\S]*?target\s+= "integrations\/\$\{aws_apigatewayv2_integration\.app\.id\}"/);
+  assert.match(tf, /resource "aws_apigatewayv2_stage" "app" \{[\s\S]*?name\s+= "\$default"[\s\S]*?auto_deploy = true[\s\S]*?depends_on = \[aws_apigatewayv2_route\.app\]/);
+  assert.match(tf, /resource "aws_lambda_permission" "api" \{[\s\S]*?principal\s+= "apigateway\.amazonaws\.com"[\s\S]*?source_arn\s+= "\$\{aws_apigatewayv2_api\.app\.execution_arn\}\/\*"/);
+  // The same setting, default and most, as the template's parameter.
   const vars = read('./nuon/terraform/variables.tf');
   assert.match(vars, new RegExp(`variable "max_concurrent_requests" \\{[^}]*default\\s*= ${DEFAULT_CONCURRENCY}\\n`));
   assert.ok(vars.includes(`var.max_concurrent_requests <= ${MAX_CONCURRENCY} `), 'the module accepts the most it says');
-  assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY], [3, 10]);
+  assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY, DEFAULT_RATE, MAX_RATE], [3, 10, 3, 10]);
+});
+
+// The Nuon path is the module, the vendor's app config and commands, and the customer's onboarding file. A new AWS
+// account refuses any reservation of Lambda capacity, so none may come back there, and requests are capped the way
+// the template caps them: the stage's throttle, driven by the module's one request setting.
+test('no part of the Nuon path reserves Lambda capacity or uses a function URL, and the stage throttle reads the setting', () => {
+  const tf = read('./nuon/terraform/main.tf');
+  const vars = read('./nuon/terraform/variables.tf');
+  const outputs = read('./nuon/terraform/outputs.tf');
+  const files = [
+    ['terraform/main.tf', tf],
+    ['terraform/variables.tf', vars],
+    ['terraform/outputs.tf', outputs],
+    ['terraform/versions.tf', read('./nuon/terraform/versions.tf')],
+    ['app.json', read('./nuon/app.json')],
+    ['nuon.mjs', read('./nuon/nuon.mjs')],
+    ['onboarding.nuon.json', read('../tofu/onboarding.nuon.json')],
+  ];
+  for (const [name, text] of files) {
+    for (const gone of ['reserved_concurrent', 'aws_lambda_function_url', 'function_url', 'AWS::Lambda::Url', 'InvokeFunctionUrl', 'Service Quotas', 'Concurrent executions']) {
+      assert.ok(!text.includes(gone), `${name} still has ${gone}`);
+    }
+  }
+  // The setting feeds the throttle and nothing else: the dynamic block reads it twice (the 0 test and the value),
+  // and no other part of the module does. 0 leaves the block out, so the stage has no throttle of its own.
+  const stage = /resource "aws_apigatewayv2_stage" "app" \{[\s\S]*?\n\}/.exec(tf)[0];
+  assert.equal(stage.split('var.max_concurrent_requests').length - 1, 2, 'the stage reads the setting');
+  assert.equal(tf.split('var.max_concurrent_requests').length - 1, 2, 'and nothing else does');
+  assert.match(stage, /for_each = var\.max_concurrent_requests == 0 \? \[\] : \[var\.max_concurrent_requests\]/);
+  assert.match(stage, /throttling_rate_limit\s+= default_route_settings\.value\n\s*throttling_burst_limit = default_route_settings\.value/, 'a rate a second and a burst of as many');
+  // The page opens at the API's own address, as the template's does, and the list of parts keeps CloudFormation's names.
+  assert.match(outputs, /output "app_url" \{[\s\S]*?value\s+= aws_apigatewayv2_api\.app\.api_endpoint/);
+  assert.match(outputs, /\{ type = "AWS::ApiGatewayV2::Api", id = aws_apigatewayv2_api\.app\.id \}/);
+  for (const name of ['app_url', 'version', 'notes_table', 'team_code_secret_arn', 'region', 'resources_json']) {
+    assert.match(outputs, new RegExp(`^output "${name}"`, 'm'), name);
+  }
 });
 
 test('the module takes only one secret\'s ARN for the team code, never a wildcard that would let the app read every secret', () => {
