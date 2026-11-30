@@ -25,14 +25,26 @@
   <form class="signin-card" data-form="signin" novalidate>
     <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
     <h1>Shared notes</h1>
-    <p>Enter your team code to open your team's notes.</p>
+    <p>Enter your work email, and we'll email you a code that opens your team's notes.</p>
     <label class="field">
-      <span>Team code</span>
-      <input name="code" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" maxlength="200" required>
+      <span>Email</span>
+      <input name="email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off" maxlength="254" required>
     </label>
     <p class="error" data-error="signin" role="alert" hidden></p>
+    <button type="submit" class="primary">Email me a code</button>
+    <p class="hint">Not added yet? Whoever set up Shared notes in your AWS account adds people in Amazon Cognito.</p>
+  </form>
+  <form class="signin-card" data-form="code" novalidate hidden>
+    <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
+    <h1>Check your email</h1>
+    <p data-code-sent>We emailed you a code.</p>
+    <label class="field">
+      <span>Code</span>
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength="12" required>
+    </label>
+    <p class="error" data-error="code" role="alert" hidden></p>
     <button type="submit" class="primary">Open notes</button>
-    <p class="hint">No code? Your AWS admin can send an invite link, or find the code in AWS Secrets Manager.</p>
+    <button type="button" class="ghost" data-restart>Use another email, or get a new code</button>
   </form>
 </main>
 
@@ -49,7 +61,6 @@
     </label>
     <nav class="bar-actions" aria-label="Notes">
       <a class="ghost where-link" href="#where"><svg><use href="#i-cloud"/></svg>Your AWS</a>
-      <button type="button" class="ghost" data-open="invite">Invite</button>
       <button type="button" class="ghost" data-export>Export</button>
       <button type="button" class="ghost" data-signout>Sign out</button>
     </nav>
@@ -82,7 +93,7 @@
 
       <div class="empty" data-empty hidden>
         <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
-        <p><b>No notes yet.</b> Write the first one above. Everyone with your team code sees it.</p>
+        <p><b>No notes yet.</b> Write the first one above. Everyone who can sign in sees it.</p>
       </div>
       <p class="more" data-more hidden>Showing the newest 500 notes. Export has all of them.</p>
     </main>
@@ -102,20 +113,6 @@
 
   <footer class="foot">Shared notes <span data-version></span> · Tofu test vendor</footer>
 </div>
-
-<dialog class="dialog" data-dialog="invite" aria-labelledby="invite-title">
-  <form method="dialog" class="dialog-body">
-    <h2 id="invite-title">Invite your team</h2>
-    <p>Send this link to a colleague. It opens these notes without the team code.</p>
-    <div class="copy-row">
-      <input data-invite-link readonly aria-label="Invite link" value="">
-      <button type="button" class="primary" data-copy>Copy link</button>
-    </div>
-    <p class="warn">Anyone with this link can read and change your notes. Share it only with your team.</p>
-    <p class="fine">To stop every link and sign everyone out, your AWS admin rotates the team code in Secrets Manager.</p>
-    <div class="dialog-actions"><button class="ghost" value="close">Done</button></div>
-  </form>
-</dialog>
 
 <template data-template="note">
   <li class="note">

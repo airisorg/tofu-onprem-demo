@@ -1,5 +1,6 @@
-// What customers run: the CloudFormation template, the Terraform module Nuon runs, the bundled app both carry, and the
-// release script's bucket check. The template and the module must make the same app with the same limits.
+// What customers run: the CloudFormation template, the Terraform module Nuon runs, the bundled app, and the release
+// script's bucket check. The template and the module must make the same app with the same limits, except staff
+// sign-in: the template's user pool, while the module keeps the release before it (its lambda.zip) and a team code.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,15 +9,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { crc32 } from 'node:zlib';
-import { bundle, lambdaZip } from '../app/bundle.mjs';
-import { memoryStore } from '../app/local.mjs';
+import { bundle } from '../app/bundle.mjs';
+import { localCognito, memoryStore } from '../app/local.mjs';
 import { OUTPUTS } from './build.mjs';
 import { bucketProblems, fingerprint } from './cloudformation/release.mjs';
-import { BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, SAMPLE_CONNECTOR_ROLE_ARN, template, VERSIONS } from './cloudformation/template.mjs';
+import { ACCESS_MINUTES, ADMIN_EMAIL_PATTERN, BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, REFRESH_DAYS, SAMPLE_CONNECTOR_ROLE_ARN, SIGN_IN_MINUTES, template, VERSIONS } from './cloudformation/template.mjs';
 import { appConfig } from './nuon/nuon.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const CONNECTOR = 'arn:aws:iam::111122223333:role/tofu-status-connector';
+// The Nuon module's app: the build from before Cognito sign-in (commit 7f8a3dd), until the module makes a user pool.
+const NUON_APP_SHA256 = '666057de8c5e6778ec5d974d9a2ce3267598c72bfc65066492c2b429ff37c2c8';
+// A stack's id as CloudFormation fills in AWS::StackId (AWS's documentation example).
+const SAMPLE_STACK_ID = 'arn:aws:cloudformation:us-east-2:123456789012:stack/shared-notes/51af3dc0-da77-11e4-872e-1234567db123';
+/** A Fn::Join of Fn::Select and Fn::Split over AWS::StackId and AWS::Region, as CloudFormation works it out. */
+function joined(v, pseudo = { 'AWS::StackId': SAMPLE_STACK_ID, 'AWS::Region': 'us-east-2' }) {
+  if (typeof v === 'string') return v;
+  if (v.Ref) return pseudo[v.Ref];
+  if (v['Fn::Join']) return v['Fn::Join'][1].map((x) => joined(x, pseudo)).join(v['Fn::Join'][0]);
+  if (v['Fn::Select']) return joined(v['Fn::Select'][1], pseudo)[v['Fn::Select'][0]];
+  if (v['Fn::Split']) return joined(v['Fn::Split'][1], pseudo).split(v['Fn::Split'][0]);
+  throw new Error(`unexpected ${JSON.stringify(v)}`);
+}
 
 /**
  * The template's parts as CloudFormation makes them with these parameter values: each Ref to one of them is its value,
@@ -45,12 +59,17 @@ function resolved(t, params) {
   return walk(t.Resources);
 }
 
-test('the template has the eleven parts, and every part waits for the status reader', () => {
+test('the template has the sixteen parts, and every part waits for the status reader', () => {
   const t = template({ version: 'v1', connectorRoleArn: CONNECTOR });
   const types = Object.fromEntries(Object.entries(t.Resources).map(([id, r]) => [id, r.Type]));
   assert.deepEqual(types, {
     NotesTable: 'AWS::DynamoDB::Table',
-    TeamCodeSecret: 'AWS::SecretsManager::Secret',
+    StaffUserPool: 'AWS::Cognito::UserPool',
+    StaffSignInDomain: 'AWS::Cognito::UserPoolDomain',
+    StaffSignInBranding: 'AWS::Cognito::ManagedLoginBranding',
+    StaffAppClient: 'AWS::Cognito::UserPoolClient',
+    AdminUser: 'AWS::Cognito::UserPoolUser',
+    SenderIdentity: 'AWS::SES::EmailIdentity',
     AppLogGroup: 'AWS::Logs::LogGroup',
     AppRole: 'AWS::IAM::Role',
     AppFunction: 'AWS::Lambda::Function',
@@ -67,6 +86,113 @@ test('the template has the eleven parts, and every part waits for the status rea
   }
   assert.deepEqual(t.Resources.AppFunction.DependsOn, ['StatusReaderRole', 'AppLogGroup']);
   assert.deepEqual(t.Resources.AppApiStage.DependsOn, ['StatusReaderRole', 'AppApiRoute'], 'the stage\'s first deployment holds the route');
+  assert.deepEqual(t.Resources.StaffSignInBranding.DependsOn, ['StatusReaderRole', 'StaffSignInDomain']);
+  // The team code is gone, with everything that read it.
+  const text = JSON.stringify(t);
+  for (const gone of ['SecretsManager', 'secretsmanager', 'TeamCode', 'TEAM_CODE', 'team code']) assert.ok(!text.includes(gone), gone);
+});
+
+test('the user pool: Essentials, sign-in by emailed code (passkeys switched on, a password allowed but given to nobody), only an admin adds people', () => {
+  const pool = template({ version: 'v2' }).Resources.StaffUserPool;
+  const { EmailConfiguration, ...rest } = pool.Properties;
+  assert.deepEqual(rest, {
+    UserPoolName: { 'Fn::Sub': '${AWS::StackName}-staff' },
+    UserPoolTier: 'ESSENTIALS',
+    UsernameAttributes: ['email'],
+    UsernameConfiguration: { CaseSensitive: false },
+    AutoVerifiedAttributes: ['email'],
+    UserAttributeUpdateSettings: { AttributesRequireVerificationBeforeUpdate: ['email'] },
+    AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+    AccountRecoverySetting: { RecoveryMechanisms: [{ Name: 'admin_only', Priority: 1 }] },
+    Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },
+    WebAuthnRelyingPartyID: { 'Fn::Join': ['', ['notes-', { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] }, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] },
+    WebAuthnUserVerification: 'preferred',
+    DeletionProtection: 'INACTIVE',
+  });
+  assert.equal(pool.DeletionPolicy, undefined, 'deleting the stack deletes the pool');
+  // Codes go out through SES in this account, from the sender identity the stack makes for AdminEmail.
+  assert.deepEqual(EmailConfiguration, {
+    EmailSendingAccount: 'DEVELOPER',
+    SourceArn: { 'Fn::Sub': 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}' },
+    From: { 'Fn::Sub': 'Shared notes <${AdminEmail}>' },
+  });
+});
+
+test('the sign-in domain is a Cognito prefix domain on managed login 2, named from the stack\'s own id, and is the passkeys\' relying party', () => {
+  const r = template({ version: 'v2' }).Resources;
+  assert.deepEqual(r.StaffSignInDomain.Properties, { UserPoolId: { Ref: 'StaffUserPool' }, Domain: { 'Fn::Join': ['', ['notes-', { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] }]] }, ManagedLoginVersion: 2 });
+  const prefix = joined(r.StaffSignInDomain.Properties.Domain);
+  assert.equal(prefix, 'notes-51af3dc0-da77-11e4-872e-1234567db123');
+  // Cognito's rules for a prefix (CreateUserPoolDomain's DomainType), and the words it keeps for itself.
+  assert.match(prefix, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+  assert.ok(!/aws|amazon|cognito/.test(prefix));
+  // A stack id's last part is always 36 lowercase hex digits and hyphens: every stack's prefix fits.
+  assert.equal(joined(r.StaffSignInDomain.Properties.Domain, { 'AWS::StackId': 'arn:aws-us-gov:cloudformation:us-gov-west-1:111122223333:stack/A-Very-Long-Stack-Name-With-Capitals/ffffffff-ffff-ffff-ffff-ffffffffffff' }).length, 42);
+  const rp = joined(r.StaffUserPool.Properties.WebAuthnRelyingPartyID);
+  assert.equal(rp, `${prefix}.auth.us-east-2.amazoncognito.com`, 'the relying party is the domain itself');
+  assert.ok(rp.length <= 127, 'RelyingPartyIdType');
+  assert.deepEqual(r.StaffSignInBranding.Properties, { UserPoolId: { Ref: 'StaffUserPool' }, ClientId: { Ref: 'StaffAppClient' }, UseCognitoProvidedValues: true });
+});
+
+test('the app client signs in by code and refreshes, keeps no secret, hides who exists, revokes on sign-out, and its tokens last an hour', () => {
+  const client = template({ version: 'v2' }).Resources.StaffAppClient.Properties;
+  assert.deepEqual(client, {
+    UserPoolId: { Ref: 'StaffUserPool' },
+    ClientName: 'notes-page',
+    GenerateSecret: false,
+    ExplicitAuthFlows: ['ALLOW_USER_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH'],
+    PreventUserExistenceErrors: 'ENABLED',
+    EnableTokenRevocation: true,
+    AuthSessionValidity: 10,
+    AccessTokenValidity: 60,
+    IdTokenValidity: 60,
+    RefreshTokenValidity: 30,
+    TokenValidityUnits: { AccessToken: 'minutes', IdToken: 'minutes', RefreshToken: 'days' },
+  });
+  assert.deepEqual([SIGN_IN_MINUTES, ACCESS_MINUTES, REFRESH_DAYS], [10, 60, 30]);
+  // No hosted sign-in flow is open on this client: the page signs in through the function alone.
+  for (const gone of ['AllowedOAuthFlows', 'CallbackURLs', 'AllowedOAuthFlowsUserPoolClient']) assert.equal(client[gone], undefined, gone);
+  // The function's local stand-in keeps a sign-in open as long as the client does, and its tokens last as long.
+  const t = { clock: 0, inbox: [] };
+  const pool = localCognito({ now: () => t.clock, send: (to, code) => t.inbox.push(code) });
+  assert.equal(pool.issuer.endsWith('us-east-2_LocalPool1'), true);
+  return pool.startSignIn('you@example.com').then(async (step) => {
+    t.clock = SIGN_IN_MINUTES * 60_000;
+    const { expiresIn } = await pool.answerCode({ username: step.username, session: step.session, code: t.inbox[0] });
+    assert.equal(expiresIn, ACCESS_MINUTES * 60);
+    const late = await pool.startSignIn('you@example.com');
+    t.clock += SIGN_IN_MINUTES * 60_000 + 1;
+    await assert.rejects(pool.answerCode({ username: late.username, session: late.session, code: t.inbox[1] }), { name: 'NotAuthorizedException' });
+  });
+});
+
+test('the IT admin is made ahead with AdminEmail, already confirmed, and Cognito sends them no invitation', () => {
+  const t = template({ version: 'v2' });
+  assert.deepEqual(t.Resources.AdminUser.Properties, {
+    UserPoolId: { Ref: 'StaffUserPool' },
+    Username: { Ref: 'AdminEmail' },
+    UserAttributes: [{ Name: 'email', Value: { Ref: 'AdminEmail' } }, { Name: 'email_verified', Value: 'true' }],
+    MessageAction: 'SUPPRESS',
+  });
+  assert.equal(t.Resources.AdminUser.Properties.TemporaryPassword, undefined, 'no password: a passwordless user');
+  assert.deepEqual(t.Resources.SenderIdentity.Properties, { EmailIdentity: { Ref: 'AdminEmail' } });
+});
+
+test('AdminEmail takes one plain address, has no default so AWS asks for it, and feeds only the admin user and the sender', () => {
+  const t = template({ version: 'v2' });
+  const p = t.Parameters.AdminEmail;
+  assert.deepEqual([p.Type, p.MaxLength, p.AllowedPattern, p.Default], ['String', 254, ADMIN_EMAIL_PATTERN, undefined]);
+  const fits = (v) => new RegExp(p.AllowedPattern, 'u').test(v);
+  for (const ok of ['it-admin@example.com', 'Ada.Lovelace+notes@mail.example.co.uk', "o'brien@example.org"]) assert.ok(fits(ok), ok);
+  for (const bad of ['', 'no-at-sign', 'two@@example.com', 'space in@example.com', 'it-admin@example', 'it-admin@example.c', '<it-admin@example.com>', 'a@b.com\n']) assert.ok(!fits(bad), JSON.stringify(bad));
+  // Long values are checked at once: three bounded runs, no repeated group.
+  const started = performance.now();
+  fits(`${'a'.repeat(64)}@${'b.'.repeat(94)}!`);
+  assert.ok(performance.now() - started < 50);
+  assert.equal(t.Metadata['AWS::CloudFormation::Interface'].ParameterLabels.AdminEmail.default, 'Your email');
+  assert.deepEqual(t.Metadata['AWS::CloudFormation::Interface'].ParameterGroups[0].Parameters, ['TeamName', 'AdminEmail', 'MaxConcurrentRequests']);
+  const uses = Object.entries(t.Resources).filter(([, x]) => /"AdminEmail"|\$\{AdminEmail\}/.test(JSON.stringify(x))).map(([id]) => id);
+  assert.deepEqual(uses, ['StaffUserPool', 'AdminUser', 'SenderIdentity'], 'the pool uses it only as the From address');
 });
 
 test('the vendor can only read this stack, only through its own role and the customer\'s external id', () => {
@@ -103,7 +229,7 @@ test('the vendor can only read this stack, only through its own role and the cus
   assert.deepEqual(reader.RoleName, { 'Fn::Sub': '${AWS::StackName}-tofu-status-reader' });
 });
 
-test('the app may touch only its own logs, table and team code', () => {
+test('the app may touch only its own logs and table: Cognito\'s sign-in calls take no AWS permission', () => {
   const role = template({ version: 'v2' }).Resources.AppRole.Properties;
   assert.deepEqual(role.AssumeRolePolicyDocument.Statement, [{ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }]);
   assert.equal(role.ManagedPolicyArns, undefined);
@@ -111,8 +237,8 @@ test('the app may touch only its own logs, table and team code', () => {
   assert.deepEqual(statements.map((s) => [s.Sid, s.Action, s.Resource]), [
     ['OwnLogs', ['logs:CreateLogStream', 'logs:PutLogEvents'], { 'Fn::GetAtt': ['AppLogGroup', 'Arn'] }],
     ['OwnTable', ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], { 'Fn::GetAtt': ['NotesTable', 'Arn'] }],
-    ['TeamCode', 'secretsmanager:GetSecretValue', { Ref: 'TeamCodeSecret' }],
   ]);
+  assert.ok(!JSON.stringify(role).includes('cognito'), 'no Cognito permission at all');
   assert.ok(statements.every((s) => s.Effect === 'Allow' && !JSON.stringify(s).includes('*')));
 });
 
@@ -138,14 +264,16 @@ test('the function runs the bundled app with no reserved concurrency, which a ne
     for (const gone of ['ReservedConcurrentExecutions', 'AWS::Lambda::Url', 'FunctionUrl', 'InvokeFunctionUrl']) assert.ok(!text.includes(gone), `${version}: ${gone}`);
   }
   assert.deepEqual(fn.LoggingConfig, { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: { Ref: 'AppLogGroup' } });
-  assert.deepEqual(Object.keys(fn.Environment.Variables).sort(), ['APP_VERSION', 'TABLE_NAME', 'TEAM_CODE_SECRET_ARN', 'TEAM_NAME']);
+  assert.deepEqual(Object.keys(fn.Environment.Variables).sort(), ['APP_VERSION', 'TABLE_NAME', 'TEAM_NAME', 'USER_POOL_CLIENT_ID', 'USER_POOL_ID']);
+  assert.deepEqual([fn.Environment.Variables.USER_POOL_ID, fn.Environment.Variables.USER_POOL_CLIENT_ID], [{ Ref: 'StaffUserPool' }, { Ref: 'StaffAppClient' }]);
 });
 
 test('the web address is an HTTP API that hands every request to the function as payload format 2.0, and only it may call the function', () => {
   const r = template({ version: 'v2' }).Resources;
   assert.deepEqual(r.AppApi.Properties, { Name: { 'Fn::Sub': '${AWS::StackName}-app' }, Description: 'Shared notes by Tofu test vendor: the notes page and its API', ProtocolType: 'HTTP' });
   assert.deepEqual(r.AppApiIntegration.Properties, { ApiId: { Ref: 'AppApi' }, IntegrationType: 'AWS_PROXY', IntegrationUri: { 'Fn::GetAtt': ['AppFunction', 'Arn'] }, PayloadFormatVersion: '2.0' });
-  // One route for every method and path, open to anyone: the app asks for the team code itself.
+  // One route for every method and path, open to anyone: the app checks the Cognito sign-in itself, so the API needs
+  // no authorizer, and its one throttle still covers every request.
   assert.deepEqual(r.AppApiRoute.Properties, { ApiId: { Ref: 'AppApi' }, RouteKey: '$default', AuthorizationType: 'NONE', Target: { 'Fn::Sub': 'integrations/${AppApiIntegration}' } });
   assert.deepEqual([r.AppApiStage.Properties.ApiId, r.AppApiStage.Properties.StageName, r.AppApiStage.Properties.AutoDeploy], [{ Ref: 'AppApi' }, '$default', true]);
   // The function's only permission: API Gateway, for this API's own requests, and nobody else.
@@ -158,13 +286,14 @@ test('the web address is an HTTP API that hands every request to the function as
   }]);
   // The status job reads every output; the notes page's address is now the API's.
   const outputs = template({ version: 'v2' }).Outputs;
-  assert.deepEqual(Object.keys(outputs), ['AppUrl', 'Version', 'TeamCodeSecretArn', 'NotesTable', 'Region']);
+  assert.deepEqual(Object.keys(outputs), ['AppUrl', 'Version', 'UserPoolId', 'NotesTable', 'Region']);
+  assert.deepEqual(outputs.UserPoolId.Value, { Ref: 'StaffUserPool' });
   assert.deepEqual(outputs.AppUrl.Value, { 'Fn::GetAtt': ['AppApi', 'ApiEndpoint'] });
 });
 
 test('the API lets 3 requests a second through unless the customer sets 0, which leaves the stage with no throttle at all', () => {
   const t = template({ version: 'v2' });
-  assert.deepEqual(Object.keys(t.Parameters), ['TeamName', 'MaxConcurrentRequests', 'TofuStatusExternalId']);
+  assert.deepEqual(Object.keys(t.Parameters), ['TeamName', 'MaxConcurrentRequests', 'AdminEmail', 'TofuStatusExternalId']);
   const p = t.Parameters.MaxConcurrentRequests;
   assert.deepEqual([p.Type, p.Default, p.MinValue, p.MaxValue], ['Number', 3, 0, 10]);
   assert.deepEqual([DEFAULT_RATE, MAX_RATE], [3, 10]);
@@ -204,15 +333,26 @@ test('a build is the same bytes every time, and refuses an unknown version or a 
   }
 });
 
-test('the committed template.json and lambda.zip match their sources (npm run build)', () => {
+test('the committed template.json matches its source (npm run build)', () => {
+  assert.deepEqual(Object.keys(OUTPUTS), ['deploy/cloudformation/template.json']);
   for (const [file, make] of Object.entries(OUTPUTS)) {
     assert.ok(readFileSync(new URL(`../${file}`, import.meta.url)).equals(make()), `${file} is out of date: run npm run build`);
   }
 });
 
+test('the Nuon module keeps the release before Cognito sign-in, byte for byte, until it makes a user pool of its own', () => {
+  const zip = readFileSync(new URL('./nuon/terraform/lambda.zip', import.meta.url));
+  assert.equal(createHash('sha256').update(zip).digest('hex'), NUON_APP_SHA256, 'lambda.zip is not remade until the module has a user pool');
+  const tf = read('./nuon/terraform/main.tf');
+  // The module hands that app what it reads, a team code, and no user pool; the template hands its app the pool.
+  assert.ok(zip.includes('TEAM_CODE_SECRET_ARN') && !zip.includes('USER_POOL_ID'));
+  assert.match(tf, /TEAM_CODE_SECRET_ARN\s*=\s*var\.team_code_secret_arn/);
+  assert.ok(!/USER_POOL_ID|aws_cognito/.test(tf));
+});
+
 test('lambda.zip holds index.js alone, readable by Lambda, with the right checksum', () => {
-  const zip = lambdaZip();
-  const data = Buffer.from(bundle());
+  const zip = readFileSync(new URL('./nuon/terraform/lambda.zip', import.meta.url));
+  const data = zip.subarray(30 + zip.readUInt16LE(26), 30 + zip.readUInt16LE(26) + zip.readUInt32LE(18));
   assert.equal(zip.readUInt32LE(0), 0x04034b50);
   const nameLength = zip.readUInt16LE(26);
   assert.equal(zip.subarray(30, 30 + nameLength).toString(), 'index.js');
@@ -235,7 +375,7 @@ test('the bundled index.js runs on its own and serves the same page as the sourc
     const built = require('./index.js');
     const source = createRequire(import.meta.url)('../app/server.js');
     const page = async (mod) => {
-      const app = mod.createApp({ env: { APP_VERSION: 'v2' }, store: memoryStore(), readTeamCode: async () => 'x'.repeat(24), log: () => {} });
+      const app = mod.createApp({ env: { APP_VERSION: 'v2' }, store: memoryStore(), cognito: localCognito(), log: () => {} });
       return app.handle({ rawPath: '/', headers: { host: 'example.com' }, requestContext: { http: { method: 'GET' } } });
     };
     const [a, b] = await Promise.all([page(built), page(source)]);
@@ -266,7 +406,8 @@ test('the Terraform module makes the same app as the template, with the same tab
     assert.match(tf, new RegExp(`${key}\\s*=\\s*"?${value}"?\\n`), key);
   }
   assert.match(tf, /architectures\s*=\s*\["arm64"\]/);
-  for (const name of Object.keys(fn.Environment.Variables)) assert.match(tf, new RegExp(`\\b${name}\\s*=`), name);
+  // Every variable but the sign-in's: the module's app still signs in with its team code (see the Nuon test below).
+  for (const name of Object.keys(fn.Environment.Variables).filter((n) => !n.startsWith('USER_POOL_'))) assert.match(tf, new RegExp(`\\b${name}\\s*=`), name);
   assert.match(tf, /logging_config \{\s*log_format\s*= "JSON"\s*application_log_level = "INFO"\s*system_log_level\s*= "WARN"\s*log_group\s*= aws_cloudwatch_log_group\.app\.name\s*\}/);
   // The web address, as the template builds it: an HTTP API that proxies every request to the function as payload
   // format 2.0, one $default route open to anyone, a $default stage, and one permission for this API's requests only.

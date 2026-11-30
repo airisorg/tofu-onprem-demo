@@ -15,14 +15,27 @@ export const BACKUP_DAYS = 35;
 export const DEFAULT_RATE = 3;
 export const MAX_RATE = 10;
 /**
- * The Terraform module's cap on requests at once (Lambda reserved concurrency, deploy/nuon/terraform): its default and
- * its most. The template no longer reserves any: AWS refuses a reservation in an account allowed only 10 at once.
+ * The Terraform module's request setting (deploy/nuon/terraform): its default and its most, the same as this
+ * template's parameter. Neither path reserves Lambda concurrency: AWS refuses a reservation in an account allowed
+ * only 10 at once, as a new one is. The API's stage throttle caps the requests on both.
  */
 export const DEFAULT_CONCURRENCY = 3;
 export const MAX_CONCURRENCY = 10;
 /** The function's size and longest run, which bound what each request can cost. */
 export const MEMORY_MB = 256;
 export const TIMEOUT_SECONDS = 10;
+/**
+ * Staff sign-in: how long Cognito keeps a sign-in open for its emailed code (the app client's AuthSessionValidity,
+ * 3 to 15), how long an access token opens the notes, and how long the page may renew it without a new code.
+ */
+export const SIGN_IN_MINUTES = 10;
+export const ACCESS_MINUTES = 60;
+export const REFRESH_DAYS = 30;
+/**
+ * The IT admin's email, as AdminEmail takes it: one plain address. Three bounded runs and no repeated group, so a
+ * long value is checked at once (Tofu's settings rules refuse patterns that can run without end).
+ */
+export const ADMIN_EMAIL_PATTERN = "^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$";
 
 /**
  * The releases. v3 is broken on purpose: v2 plus a function layer that does not exist, a mistake no template check
@@ -38,6 +51,14 @@ export const LATEST = 'v2';
 const MISSING_LAYER = 'arn:aws:lambda:${AWS::Region}:123456789012:layer:notes-helpers:1';
 
 const ref = (name) => ({ Ref: name });
+/**
+ * The sign-in domain's prefix. Cognito's prefix domains are shared by every AWS account in a Region, so the prefix is
+ * this stack's own id (the last part of its ARN), which no other stack has: lowercase hex and hyphens, as Cognito takes,
+ * and never one of the words it keeps for itself (aws, amazon, cognito).
+ */
+const STACK_UUID = { 'Fn::Select': [2, { 'Fn::Split': ['/', { Ref: 'AWS::StackId' }] }] };
+const SIGN_IN_PREFIX = { 'Fn::Join': ['', ['notes-', STACK_UUID]] };
+const SIGN_IN_HOST = { 'Fn::Join': ['', ['notes-', STACK_UUID, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] };
 const getAtt = (resource, attribute) => ({ 'Fn::GetAtt': [resource, attribute] });
 const sub = (text) => ({ 'Fn::Sub': text });
 const policy = (...Statement) => ({ Version: '2012-10-17', Statement });
@@ -56,11 +77,12 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
     Metadata: {
       'AWS::CloudFormation::Interface': {
         ParameterGroups: [
-          { Label: { default: 'Your notes' }, Parameters: ['TeamName', 'MaxConcurrentRequests'] },
+          { Label: { default: 'Your notes' }, Parameters: ['TeamName', 'AdminEmail', 'MaxConcurrentRequests'] },
           { Label: { default: 'Set by your setup link' }, Parameters: ['TofuStatusExternalId'] },
         ],
         ParameterLabels: {
           TeamName: { default: 'Team name' },
+          AdminEmail: { default: 'Your email' },
           MaxConcurrentRequests: { default: 'Requests a second' },
           TofuStatusExternalId: { default: 'Setup status id' },
         },
@@ -92,11 +114,21 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         ConstraintDescription: `Use a number from 0 to ${MAX_RATE}.`,
         Description: 'The most requests a second the notes page answers: AWS asks faster ones to wait, and the page tries again. 0 means no throttle of its own.',
       },
+      // The person who sets the stack up signs in first, with this address: the stack makes their Cognito user, and
+      // SES sends everyone's sign-in codes from it once they confirm it (AWS emails it a link). No default: AWS asks
+      // for it.
+      AdminEmail: {
+        Type: 'String',
+        MaxLength: 254,
+        AllowedPattern: ADMIN_EMAIL_PATTERN,
+        ConstraintDescription: 'Use your work email address, such as it-admin@example.com.',
+        Description: "Your work email. You sign in to the notes page with it first, and Cognito sends the team's sign-in codes from it once you confirm the email AWS sends it.",
+      },
       TofuStatusExternalId: {
         Type: 'String',
         AllowedPattern: '^[A-Za-z0-9_+=,.@:/-]{16,128}$',
         ConstraintDescription: 'Keep the value your setup link filled in.',
-        Description: "Filled in by your setup link. It lets Tofu test vendor read this stack's setup status, settings and outputs, such as the notes page's address, but never your notes or team code. Leave it as it is.",
+        Description: "Filled in by your setup link. It lets Tofu test vendor read this stack's setup status, settings and outputs, such as the notes page's address, but never your notes or who signs in. Leave it as it is.",
       },
     },
 
@@ -121,16 +153,84 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         },
       },
 
-      // The code the team types into the page. AWS makes it up and keeps it in this account. The app reads it to check
-      // sign-ins and puts it only in invite links for people already signed in; it sends it nowhere else. A release
-      // could read it as it reads the notes, so each release the customer takes is code they trust.
-      TeamCodeSecret: {
-        Type: 'AWS::SecretsManager::Secret',
+      // Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs. Staff sign in
+      // with a code Cognito emails them (EMAIL_OTP). Passkeys (WEB_AUTHN) are switched on for a later release, with
+      // the sign-in domain below as their relying party. PASSWORD stays in the list, as Cognito's choice-based sign-in
+      // keeps it, but nobody is given a password, and only an admin can reset one. Only an admin adds people: nobody
+      // signs themselves up. Deleting the stack deletes the pool and everyone in it.
+      StaffUserPool: {
+        Type: 'AWS::Cognito::UserPool',
         Properties: {
-          Name: sub('${AWS::StackName}/team-code'),
-          Description: 'The team code for Shared notes. Anyone who has it can read and change your notes. Rotate it to sign everyone out.',
-          GenerateSecretString: { PasswordLength: 32, ExcludePunctuation: true },
+          UserPoolName: sub('${AWS::StackName}-staff'),
+          UserPoolTier: 'ESSENTIALS',
+          UsernameAttributes: ['email'],
+          UsernameConfiguration: { CaseSensitive: false },
+          AutoVerifiedAttributes: ['email'],
+          UserAttributeUpdateSettings: { AttributesRequireVerificationBeforeUpdate: ['email'] },
+          AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+          AccountRecoverySetting: { RecoveryMechanisms: [{ Name: 'admin_only', Priority: 1 }] },
+          Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },
+          WebAuthnRelyingPartyID: SIGN_IN_HOST,
+          WebAuthnUserVerification: 'preferred',
+          // Emailed codes need SES: Cognito's own sender cannot send them. Cognito sends through SES in this account,
+          // from the sender below, and makes its own service-linked role in the account to do so. SES sends nothing
+          // until the sender is confirmed, and, while the account is in SES's sandbox, only to confirmed addresses.
+          EmailConfiguration: {
+            EmailSendingAccount: 'DEVELOPER',
+            SourceArn: sub('arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}'),
+            From: sub('Shared notes <${AdminEmail}>'),
+          },
+          DeletionProtection: 'INACTIVE',
         },
+      },
+      // Cognito's sign-in pages (managed login, version 2) at a prefix domain of its own: nothing to set up in DNS.
+      // The notes page signs in through its own server instead; the domain is the passkeys' relying party.
+      StaffSignInDomain: {
+        Type: 'AWS::Cognito::UserPoolDomain',
+        Properties: { UserPoolId: ref('StaffUserPool'), Domain: SIGN_IN_PREFIX, ManagedLoginVersion: 2 },
+      },
+      // Managed login needs a style for each app client that uses it: Cognito's own.
+      StaffSignInBranding: {
+        Type: 'AWS::Cognito::ManagedLoginBranding',
+        DependsOn: ['StaffSignInDomain'],
+        Properties: { UserPoolId: ref('StaffUserPool'), ClientId: ref('StaffAppClient'), UseCognitoProvidedValues: true },
+      },
+      // The notes page's own client of the pool. The function signs people in with it by emailed code (USER_AUTH) and
+      // renews their access (REFRESH_TOKEN_AUTH); nothing else. It keeps no secret: there would be nowhere to keep one
+      // but the function's settings. It answers an address with no sign-in as it answers a wrong one, revokes a
+      // refresh token on sign-out, keeps a sign-in open 10 minutes for its code, and its access tokens last an hour.
+      StaffAppClient: {
+        Type: 'AWS::Cognito::UserPoolClient',
+        Properties: {
+          UserPoolId: ref('StaffUserPool'),
+          ClientName: 'notes-page',
+          GenerateSecret: false,
+          ExplicitAuthFlows: ['ALLOW_USER_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH'],
+          PreventUserExistenceErrors: 'ENABLED',
+          EnableTokenRevocation: true,
+          AuthSessionValidity: SIGN_IN_MINUTES,
+          AccessTokenValidity: ACCESS_MINUTES,
+          IdTokenValidity: ACCESS_MINUTES,
+          RefreshTokenValidity: REFRESH_DAYS,
+          TokenValidityUnits: { AccessToken: 'minutes', IdToken: 'minutes', RefreshToken: 'days' },
+        },
+      },
+      // The person who set the stack up, made ahead with their address already confirmed, so they can sign in at once
+      // with an emailed code. Cognito sends them no invitation and gives them no password.
+      AdminUser: {
+        Type: 'AWS::Cognito::UserPoolUser',
+        Properties: {
+          UserPoolId: ref('StaffUserPool'),
+          Username: ref('AdminEmail'),
+          UserAttributes: [{ Name: 'email', Value: ref('AdminEmail') }, { Name: 'email_verified', Value: 'true' }],
+          MessageAction: 'SUPPRESS',
+        },
+      },
+      // The address SES sends the sign-in codes from. Making it sends that address an email from AWS with a link;
+      // SES sends nothing from it until someone opens that link.
+      SenderIdentity: {
+        Type: 'AWS::SES::EmailIdentity',
+        Properties: { EmailIdentity: ref('AdminEmail') },
       },
 
       AppLogGroup: {
@@ -139,11 +239,12 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         UpdateReplacePolicy: 'Delete',
         Properties: { LogGroupName: sub('/aws/lambda/${AWS::StackName}-app'), RetentionInDays: 7 },
       },
-      // The function may write its own logs, read and write its own table, and read the team code. Nothing else.
+      // The function may write its own logs and read and write its own table. Nothing else: Cognito's sign-in calls
+      // take no AWS permission.
       AppRole: {
         Type: 'AWS::IAM::Role',
         Properties: {
-          Description: 'Shared notes app: its own logs, its own table and its team code',
+          Description: 'Shared notes app: its own logs and its own table',
           AssumeRolePolicyDocument: policy({ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }),
           Policies: [{
             PolicyName: 'notes-app',
@@ -151,7 +252,6 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
               // The log group's Arn attribute ends in :*, which covers its log streams.
               { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: getAtt('AppLogGroup', 'Arn') },
               { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },
-              { Sid: 'TeamCode', Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: ref('TeamCodeSecret') },
             ),
           }],
         },
@@ -186,14 +286,15 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
               APP_VERSION: release.app,
               TEAM_NAME: ref('TeamName'),
               TABLE_NAME: ref('NotesTable'),
-              TEAM_CODE_SECRET_ARN: ref('TeamCodeSecret'),
+              USER_POOL_ID: ref('StaffUserPool'),
+              USER_POOL_CLIENT_ID: ref('StaffAppClient'),
             },
           },
         },
       },
       // The public web address: an HTTP API, API Gateway's cheapest kind, that hands every request to the function as
-      // it comes (payload format 2.0) and sends back the function's answer. Anyone may call it; the app asks for the
-      // team code before it shows or changes any note.
+      // it comes (payload format 2.0) and sends back the function's answer. Anyone may call it; the app asks for a
+      // Cognito sign-in before it shows or changes any note.
       AppApi: {
         Type: 'AWS::ApiGatewayV2::Api',
         Properties: {
@@ -239,7 +340,7 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
       },
 
       // The vendor's only way in: read this stack's status, settings, outputs and list of parts; never the table, the
-      // secret or the logs. Its trust lets in one role of the vendor's, by its ARN (aws:PrincipalArn), with the external id from the customer's setup link, and deleting the
+      // user pool or the logs. Its trust lets in one role of the vendor's, by its ARN (aws:PrincipalArn), with the external id from the customer's setup link, and deleting the
       // stack deletes the role. The principal is the vendor's account, not the role itself: IAM keeps a role named as a
       // principal by its internal id, so a job role the vendor deletes and makes again (same name, new id) would no
       // longer get in. The condition still lets in no other role or user of that account. A release names the vendor's
@@ -278,9 +379,9 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
 
     Outputs: {
       // The $default stage's address is the API's own: https://<API id>.execute-api.<Region>.amazonaws.com
-      AppUrl: { Description: 'Open this page and enter your team code.', Value: getAtt('AppApi', 'ApiEndpoint') },
+      AppUrl: { Description: 'Open this page and sign in with your email.', Value: getAtt('AppApi', 'ApiEndpoint') },
       Version: { Description: 'The Shared notes version this stack runs.', Value: release.app },
-      TeamCodeSecretArn: { Description: 'Your team code is in this Secrets Manager secret.', Value: ref('TeamCodeSecret') },
+      UserPoolId: { Description: 'The Cognito user pool of who may sign in. Add colleagues to it.', Value: ref('StaffUserPool') },
       NotesTable: { Description: 'The DynamoDB table that holds the notes.', Value: ref('NotesTable') },
       Region: { Description: 'The AWS Region this stack runs in.', Value: ref('AWS::Region') },
     },

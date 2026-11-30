@@ -1,32 +1,35 @@
-// The notes app's server: sign-in, the session cookie, what it accepts, what it answers and what it logs. Each test
-// drives createApp() the way Lambda does behind the stack's API Gateway HTTP API, with notes in memory, a fixed team
-// code and a clock the test moves.
+// The notes app's server: sign-in by emailed code, the access token each request carries, what it accepts, what it
+// answers and what it logs. Each test drives createApp() the way Lambda does behind the stack's API Gateway HTTP API,
+// with notes in memory, a stand-in for the Cognito user pool (local.mjs) whose tokens are real signed JSON Web Tokens,
+// an inbox for the codes it sends, and a clock the test moves.
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { memoryStore } from './local.mjs';
+import { localCognito, memoryStore } from './local.mjs';
 
 const require = createRequire(import.meta.url);
 const { createApp, limits } = require('./server.js');
 
-const CODE = 'sample-team-code-for-tests';
 const HOST = 'a1b2c3d4e5.execute-api.us-east-2.amazonaws.com';
 const FUNCTION_ARN = 'arn:aws:lambda:us-east-2:123456789012:function:shared-notes-app';
+const POOL_ID = 'us-east-2_AbCdEf123';
+const CLIENT_ID = '1example23456789abcdefghij';
+const EMAIL = 'sample.teammate@example.com';
+const COLLEAGUE = 'sample.colleague@example.com';
 
 /**
  * One request as API Gateway's HTTP API hands it to a Lambda proxy integration: payload format 2.0, the $default
- * route and stage, header names in lower case, each cookie an item of `cookies`, and the body as text unless
- * isBase64Encoded says it is base64. The fields are those of AWS's own example event.
+ * route and stage, header names in lower case, and the body as text unless isBase64Encoded says it is base64. The
+ * fields are those of AWS's own example event.
  */
-function apiEvent({ method, rawPath, rawQueryString = '', headers = {}, cookies, body, isBase64Encoded = false, ip = '198.51.100.20', host = HOST }) {
+function apiEvent({ method, rawPath, rawQueryString = '', headers = {}, body, isBase64Encoded = false, ip = '198.51.100.20', host = HOST }) {
   return {
     version: '2.0',
     routeKey: '$default',
     rawPath,
     rawQueryString,
-    ...(cookies ? { cookies } : {}),
     headers,
     requestContext: {
       accountId: '123456789012',
@@ -50,24 +53,27 @@ const ENV = {
   AWS_REGION: 'us-east-2',
   AWS_LAMBDA_FUNCTION_NAME: 'shared-notes-app',
   TABLE_NAME: 'shared-notes-notes',
-  TEAM_CODE_SECRET_ARN: 'arn:aws:secretsmanager:us-east-2:123456789012:secret:shared-notes/team-code-AbCdEf',
+  USER_POOL_ID: POOL_ID,
+  USER_POOL_CLIENT_ID: CLIENT_ID,
 };
 
-/** An app with notes in memory, a team code the test can change, a clock it can move, and every log line kept. */
-function setup({ env = ENV, local = false, store = memoryStore(), code = CODE } = {}) {
-  const t = { clock: Date.UTC(2026, 10, 27, 12), code, reads: 0, logs: [] };
-  t.app = createApp({
-    env,
-    local,
-    store,
-    now: () => t.clock,
-    log: (line) => t.logs.push(line),
-    readTeamCode: async () => { t.reads += 1; return t.code; },
-  });
-  t.cookie = null;
-  /** One request, as the API sends it (apiEvent). A session cookie the app sets is kept for the next request. */
-  t.call = async (method, path, { body, headers = {}, cookie = t.cookie, raw, ip } = {}) => {
-    const h = { host: HOST, ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...headers };
+/**
+ * An app with notes in memory, a user pool that holds `users`, an inbox of the codes it sends, a clock the test can
+ * move, every log line kept, and a count of each Cognito call.
+ */
+function setup({ env = ENV, local = false, store = memoryStore(), users = [EMAIL], cognito: wrap = (c) => c } = {}) {
+  const t = { clock: Date.UTC(2026, 10, 27, 12), logs: [], inbox: [], calls: {} };
+  t.pool = localCognito({ region: 'us-east-2', poolId: POOL_ID, clientId: CLIENT_ID, users, now: () => t.clock, send: (to, code) => t.inbox.push({ to, code }) });
+  const counted = Object.fromEntries(Object.entries(t.pool).map(([k, v]) => [k, typeof v === 'function' ? (...a) => { t.calls[k] = (t.calls[k] ?? 0) + 1; return v(...a); } : v]));
+  t.store = store;
+  t.app = createApp({ env, local, store, now: () => t.clock, log: (line) => t.logs.push(line), cognito: wrap(counted) });
+  t.access = null;
+  t.refresh = null;
+  t.answers = [];
+  /** One request, as the API sends it (apiEvent), carrying the access token the last sign-in gave unless told otherwise. */
+  t.call = async (method, path, { body, headers = {}, token = t.access, raw, ip } = {}) => {
+    const h = { host: HOST, ...(body !== undefined || raw !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers };
+    for (const k of Object.keys(h)) if (h[k] === undefined) delete h[k];
     if (method !== 'GET' && !('sec-fetch-site' in h)) h['sec-fetch-site'] = 'same-origin';
     const [rawPath, rawQueryString = ''] = path.split('?');
     const out = await t.app.handle(apiEvent({
@@ -75,18 +81,23 @@ function setup({ env = ENV, local = false, store = memoryStore(), code = CODE } 
       rawPath,
       rawQueryString,
       headers: h,
-      cookies: cookie ? [cookie] : undefined,
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
       ...(ip ? { ip } : {}),
     }), { invokedFunctionArn: FUNCTION_ARN });
-    const set = out.cookies?.[0];
-    if (set) t.cookie = set.split(';')[0].endsWith('=') ? null : set.split(';')[0];
+    t.answers.push(out);
     const type = out.headers['Content-Type'] ?? '';
     return { ...out, data: type.startsWith('application/json') && out.body ? JSON.parse(out.body) : undefined };
   };
-  t.signIn = async () => {
-    const res = await t.call('POST', '/api/session', { body: { code: t.code } });
-    assert.equal(res.statusCode, 204);
+  /** Step one: ask for a code. */
+  t.askCode = (email = EMAIL) => t.call('POST', '/api/sign-in', { body: { email }, token: null });
+  /** Both steps, with the code the inbox got: the tokens are kept for the next requests. */
+  t.signIn = async (email = EMAIL) => {
+    const asked = await t.askCode(email);
+    assert.equal(asked.statusCode, 200, JSON.stringify(asked.data));
+    const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: t.inbox.at(-1).code }, token: null });
+    assert.equal(res.statusCode, 200, JSON.stringify(res.data));
+    t.access = res.data.tokens.access;
+    t.refresh = res.data.tokens.refresh;
     return res;
   };
   return t;
@@ -94,81 +105,289 @@ function setup({ env = ENV, local = false, store = memoryStore(), code = CODE } 
 
 const API = [
   ['GET', '/api/session'], ['GET', '/api/notes'], ['POST', '/api/notes'], ['PATCH', '/api/notes/0000000000000000000000000'],
-  ['DELETE', '/api/notes/0000000000000000000000000'], ['GET', '/api/export'], ['GET', '/api/invite'], ['GET', '/api/where'],
+  ['DELETE', '/api/notes/0000000000000000000000000'], ['GET', '/api/export'], ['GET', '/api/where'],
 ];
 
-test('every notes route refuses a request without a session, and reads no note', async () => {
+test('every notes route refuses a request without an access token, and reads no note', async () => {
   const store = memoryStore();
   let touched = 0;
-  for (const k of Object.keys(store)) { const fn = store[k]; store[k] = (...a) => { touched += 1; return fn(...a); }; }
+  for (const k of ['list', 'create', 'update', 'remove']) { const fn = store[k]; store[k] = (...a) => { touched += 1; return fn(...a); }; }
   const t = setup({ store });
   for (const [method, path] of API) {
     const res = await t.call(method, path, method === 'GET' || method === 'DELETE' ? {} : { body: { text: 'x' } });
     assert.equal(res.statusCode, 401, `${method} ${path}`);
-    assert.equal(res.data.error, 'Sign in with your team code.');
+    assert.equal(res.data.error, 'Sign in with your email.');
   }
   assert.equal(touched, 0);
-  // No cookie at all: the team code is not even read.
-  assert.equal(t.reads, 0);
+  // No token at all: the pool's keys are not even read.
+  assert.equal(t.calls.keys ?? 0, 0);
+  // The old ways in are gone: no team code, no invite, no session cookie.
+  assert.equal((await t.call('GET', '/api/invite')).statusCode, 404);
+  const old = await t.call('POST', '/api/session', { body: { code: 'sample-team-code-for-tests' } });
+  assert.equal(old.statusCode, 400);
+  assert.equal(t.inbox.length, 0);
 });
 
-test('the right code signs in with a cookie scripts cannot read; a wrong one is refused', async () => {
+test('a valid code signs in: Cognito emails it, and the answer is the session the pages use, with the tokens', async () => {
   const t = setup();
-  const wrong = await t.call('POST', '/api/session', { body: { code: `${CODE}x` } });
-  assert.equal(wrong.statusCode, 401);
-  assert.match(wrong.data.error, /doesn't match/);
-  assert.equal(wrong.cookies, undefined);
-
-  const res = await t.signIn();
-  const cookie = res.cookies[0];
-  assert.match(cookie, /^__Host-notes_session=[0-9a-z]+\.[A-Za-z0-9_-]{43}; /);
-  const attrs = cookie.split('; ').slice(1);
-  for (const a of ['Path=/', 'HttpOnly', 'SameSite=Strict', 'Secure', `Max-Age=${limits.SESSION_DAYS * 86400}`]) assert.ok(attrs.includes(a), a);
-  assert.ok(!/Domain=/i.test(cookie), 'a __Host- cookie has no Domain');
-  assert.ok(!cookie.includes(CODE), 'the cookie never holds the code');
-
-  // Spaces around a pasted code are fine.
-  const t2 = setup();
-  assert.equal((await t2.call('POST', '/api/session', { body: { code: `  ${CODE}\n` } })).statusCode, 204);
+  const asked = await t.askCode('  Sample.Teammate@Example.com ');
+  assert.equal(asked.statusCode, 200);
+  assert.deepEqual(Object.keys(asked.data).sort(), ['challenge', 'to']);
+  assert.equal(asked.data.to, 's***@e***', 'the address as Cognito shows it');
+  assert.deepEqual(t.inbox.map((m) => m.to), [EMAIL], 'one code, to the address in the pool, whatever its case or spaces');
+  assert.match(t.inbox[0].code, /^\d{8}$/);
+  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: ` ${t.inbox[0].code.slice(0, 4)} ${t.inbox[0].code.slice(4)} ` }, token: null });
+  assert.equal(res.statusCode, 200);
+  const { tokens, ...session } = res.data;
+  assert.deepEqual(session, { team: 'Example team', version: 'v2', features: { search: true } });
+  assert.deepEqual(Object.keys(tokens).sort(), ['access', 'expiresIn', 'refresh']);
+  assert.equal(tokens.expiresIn, 3600);
+  t.access = tokens.access;
+  // The same session GET /api/session gives, which the page reads on every visit.
+  assert.deepEqual((await t.call('GET', '/api/session')).data, session);
+  assert.equal((await t.call('POST', '/api/notes', { body: { text: 'Signed in by email' } })).statusCode, 201);
+  assert.deepEqual((await t.call('GET', '/api/notes')).data.notes.map((n) => n.text), ['Signed in by email']);
 });
 
-test('each answer is in the proxy shape API Gateway reads, and a cookie goes only in `cookies`, with every flag as before', async () => {
+test('a wrong code is refused with what to do, and the right one still works in the same sign-in', async () => {
+  const t = setup();
+  const asked = await t.askCode();
+  const { code } = t.inbox[0];
+  const wrong = String((Number(code) + 1) % 100_000_000).padStart(8, '0');
+  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: wrong }, token: null });
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.data.error, "That code doesn't match. Check the newest email from Shared notes and try again.");
+  assert.equal(res.data.tokens, undefined);
+  assert.equal((await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code }, token: null })).statusCode, 200);
+  // A code that is not a code is refused before Cognito is asked.
+  const before = t.calls.answerCode;
+  for (const bad of ['', 'abcdefgh', '12345', '123456789', '1234 5678 9']) {
+    assert.equal((await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: bad }, token: null })).statusCode, 400, bad);
+  }
+  assert.equal(t.calls.answerCode, before);
+});
+
+test('an expired code is refused, and a new one works', async () => {
+  const t = setup();
+  const asked = await t.askCode();
+  t.clock += 11 * 60_000; // past the app client's 10 minutes
+  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: t.inbox[0].code }, token: null });
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.data.error, 'That code has expired. Ask for a new one.');
+  // Cognito may say so as ExpiredCodeException too, and a sign-in step the page sent back changed reads the same.
+  const expired = setup({ cognito: (c) => ({ ...c, answerCode: async () => { throw Object.assign(new Error('Invalid code provided, please request a code again.'), { name: 'ExpiredCodeException' }); } }) });
+  const again = await expired.askCode();
+  assert.equal((await expired.call('POST', '/api/session', { body: { challenge: again.data.challenge, code: expired.inbox[0].code }, token: null })).data.error, 'That code has expired. Ask for a new one.');
+  assert.equal((await t.call('POST', '/api/session', { body: { challenge: `${asked.data.challenge}x`, code: '12345678' }, token: null })).statusCode, 401);
+  await t.signIn();
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
+});
+
+test('a colleague not invited gets no code and is told whom to ask; once added, they can sign in', async () => {
+  const t = setup();
+  const res = await t.askCode(COLLEAGUE);
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.data.error, "That email can't sign in to these notes. If it should, ask whoever looks after Shared notes in your AWS account to add it.");
+  assert.equal(t.inbox.length, 0, 'no code was sent');
+  assert.equal(res.data.challenge, undefined);
+  assert.equal(t.store.codesKept(), 0, 'and their address leaves nothing in the table');
+  t.pool.invite(COLLEAGUE); // the AWS admin adds them in Cognito
+  await t.signIn(COLLEAGUE);
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
+});
+
+test('a person removed from the pool cannot renew their sign-in, and their access ends within the hour', async () => {
+  const t = setup();
+  await t.signIn();
+  t.pool.removePerson(EMAIL);
+  assert.equal((await t.call('POST', '/api/session/refresh', { body: { refresh: t.refresh }, token: null })).statusCode, 401);
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200, 'the access token already given works until it expires');
+  t.clock += 60 * 60_000;
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 401);
+  assert.equal((await t.askCode()).statusCode, 403, 'and no new code is sent');
+});
+
+test('the refresh token renews access for the page; signing out revokes it', async () => {
+  const t = setup();
+  await t.signIn();
+  t.clock += 59 * 60_000;
+  const renewed = await t.call('POST', '/api/session/refresh', { body: { refresh: t.refresh }, token: null });
+  assert.equal(renewed.statusCode, 200);
+  const { tokens, ...session } = renewed.data;
+  assert.deepEqual(session, { team: 'Example team', version: 'v2', features: { search: true } });
+  assert.deepEqual(Object.keys(tokens).sort(), ['access', 'expiresIn']);
+  t.clock += 2 * 60_000; // the first access token has now expired; the new one has not
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 401);
+  assert.equal((await t.call('GET', '/api/notes', { token: tokens.access })).statusCode, 200);
+  assert.equal((await t.call('POST', '/api/sign-out', { body: { refresh: t.refresh }, token: null })).statusCode, 204);
+  assert.equal(t.calls.revoke, 1);
+  assert.equal((await t.call('POST', '/api/session/refresh', { body: { refresh: t.refresh }, token: null })).statusCode, 401, 'revoked');
+  // Signing out again, or with a token Cognito no longer takes, is still signed out.
+  const gone = setup({ cognito: (c) => ({ ...c, revoke: async () => { throw Object.assign(new Error('Invalid token'), { name: 'UnauthorizedException' }); } }) });
+  assert.equal((await gone.call('POST', '/api/sign-out', { body: { refresh: 'a'.repeat(40) }, token: null })).statusCode, 204);
+  assert.equal((await t.call('POST', '/api/session/refresh', { body: { refresh: 'not a token!' }, token: null })).statusCode, 401);
+});
+
+test('only an unexpired access token from this pool, for this app client, signed with its key, opens the notes', async () => {
+  const t = setup();
+  await t.signIn();
+  const sub = t.pool.subOf(EMAIL);
+  const at = Math.floor(t.clock / 1000);
+  const claims = { sub, iss: `https://cognito-idp.us-east-2.amazonaws.com/${POOL_ID}`, client_id: CLIENT_ID, token_use: 'access', scope: 'aws.cognito.signin.user.admin', auth_time: at, iat: at, exp: at + 3600, username: sub };
+  const ok = t.pool.token(claims);
+  assert.equal((await t.call('GET', '/api/session', { token: ok })).statusCode, 200, 'the control: a token made as Cognito makes them');
+  const other = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const [h, p, s] = ok.split('.');
+  const flipped = `${h}.${p}.${s.slice(0, -2)}${s.endsWith('AA') ? 'BA' : 'AA'}`;
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const bad = {
+    'expired': t.pool.token({ ...claims, exp: at - 1 }),
+    'made in the future': t.pool.token({ ...claims, iat: at + limits.CLOCK_SKEW_S + 5 }),
+    'another pool': t.pool.token({ ...claims, iss: 'https://cognito-idp.us-east-2.amazonaws.com/us-east-2_Other1234' }),
+    'another app client': t.pool.token({ ...claims, client_id: 'another0client0id000000000' }),
+    'an ID token': t.pool.token({ ...claims, token_use: 'id', aud: CLIENT_ID }),
+    'signed with another key': t.pool.token(claims, { key: other }),
+    'an unknown key id': t.pool.token(claims, { header: { kid: 'sample-unknown-kid', alg: 'RS256' } }),
+    'alg none': `${b64({ alg: 'none', kid: JSON.parse(Buffer.from(h, 'base64url')).kid })}.${p}.`,
+    'HS256': `${b64({ alg: 'HS256', kid: JSON.parse(Buffer.from(h, 'base64url')).kid })}.${p}.${s}`,
+    // Signed with this pool's own key, so only the header's algorithm is wrong: the check must read it.
+    'another algorithm in the header, though signed with this pool\'s key': t.pool.token(claims, { header: { kid: JSON.parse(Buffer.from(h, 'base64url')).kid, alg: 'HS256' } }),
+    'a changed signature': flipped,
+    'changed claims': `${h}.${b64({ ...claims, sub: 'someone-else' })}.${s}`,
+    'not three parts': `${h}.${p}`,
+    'too long': `${h}.${p}.${'A'.repeat(limits.MAX_TOKEN)}`,
+  };
+  for (const [what, token] of Object.entries(bad)) {
+    assert.equal((await t.call('GET', '/api/session', { token })).statusCode, 401, what);
+  }
+  assert.equal((await t.call('GET', '/api/session', { headers: { authorization: `Basic ${ok}` }, token: null })).statusCode, 401, 'only a Bearer token');
+});
+
+test('the pool\'s keys are read once, and again at most every five minutes for a key the instance has not seen', async () => {
+  const t = setup();
+  await t.signIn();
+  for (let i = 0; i < 5; i += 1) await t.call('GET', '/api/notes');
+  assert.equal(t.calls.keys, 1);
+  const unknown = t.pool.token({ iss: 'x' }, { header: { kid: 'sample-unknown-kid', alg: 'RS256' } });
+  for (let i = 0; i < 20; i += 1) await t.call('GET', '/api/notes', { token: unknown });
+  assert.equal(t.calls.keys, 1, 'a flood of made-up key ids costs no more reads');
+  t.clock += limits.KEYS_REREAD_MS;
+  await t.call('GET', '/api/notes', { token: unknown });
+  assert.equal(t.calls.keys, 2);
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
+  // The time the keys took shows in Server-Timing, as Cognito's part.
+  const first = setup();
+  await first.signIn();
+  assert.match((await first.call('GET', '/api/notes')).headers['Server-Timing'], /^cognito;dur=[\d.]+, dynamodb;dur=[\d.]+, app;dur=[\d.]+$/);
+});
+
+test('an address may ask for 10 codes a day: the next waits for tomorrow, and nobody else is held', async () => {
+  assert.equal(limits.CODES_PER_DAY, 10);
+  const t = setup({ users: [EMAIL, COLLEAGUE] });
+  t.clock = Date.UTC(2026, 10, 27, 23, 0);
+  for (let i = 0; i < limits.CODES_PER_DAY; i += 1) assert.equal((await t.askCode()).statusCode, 200, `code ${i + 1}`);
+  const held = await t.askCode(EMAIL.toUpperCase());
+  assert.equal(held.statusCode, 429, 'whatever its case');
+  assert.equal(held.data.error, 'That email has had 10 codes today. Use the newest one, or ask again tomorrow.');
+  assert.equal(held.headers['Retry-After'], '3600', 'until midnight UTC');
+  assert.equal(t.inbox.length, limits.CODES_PER_DAY, 'Cognito was not asked for the eleventh');
+  assert.equal((await t.askCode(COLLEAGUE)).statusCode, 200, 'another address is not held');
+  t.clock += 3600 * 1000;
+  assert.equal((await t.askCode()).statusCode, 200, 'a new day');
+  // Codes that never went out are not counted: an address with no sign-in can ask as often as it likes, and costs nothing.
+  for (let i = 0; i < 30; i += 1) assert.equal((await t.askCode('nobody@example.com')).statusCode, 403);
+  assert.equal(t.store.codesKept(), 2);
+});
+
+test('no page, answer or log line holds a code, an address, a token or the sign-in step', async () => {
+  const t = setup();
+  const asked = await t.askCode();
+  const { code } = t.inbox[0];
+  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code }, token: null });
+  t.access = res.data.tokens.access;
+  await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: '00000000' }, token: null });
+  await t.askCode(COLLEAGUE);
+  await t.call('GET', '/api/notes');
+  await t.call('POST', '/api/session/refresh', { body: { refresh: res.data.tokens.refresh }, token: null });
+  await t.call('POST', '/api/sign-out', { body: { refresh: res.data.tokens.refresh }, token: null });
+  const page = gunzipSync(Buffer.from((await t.call('GET', '/')).body, 'base64')).toString('utf8');
+  const logs = JSON.stringify(t.logs);
+  const secrets = { code, address: EMAIL, colleague: COLLEAGUE, 'user part': 'sample.teammate', access: res.data.tokens.access, refresh: res.data.tokens.refresh, step: asked.data.challenge };
+  for (const [what, value] of Object.entries(secrets)) assert.ok(!logs.includes(value), `log: ${what}`);
+  for (const value of [code, EMAIL, COLLEAGUE]) assert.ok(!page.includes(value), 'page');
+  // The code goes to Cognito and nowhere else: no answer sends it back.
+  for (const out of t.answers) assert.ok(!String(out.body).includes(code), out.body.slice(0, 80));
+  assert.deepEqual(t.logs.map((l) => [l.route, l.status]), [['sign-in', 200], ['session-start', 200], ['session-start', 401], ['sign-in', 403], ['list', 200], ['refresh', 200], ['sign-out', 204], ['page', 200]]);
+  assert.equal(typeof t.logs[0].cognito_ms, 'number');
+  // An error Cognito words with the address or the code keeps its words in the log with those taken out.
+  const loud = setup({ cognito: (c) => ({ ...c, startSignIn: async (email) => { throw Object.assign(new Error(`1 validation error detected: Value '${email}' at 'userName' failed; code 12345678; token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0`), { name: 'InvalidParameterException' }); } }) });
+  const failed = await loud.askCode();
+  assert.equal(failed.statusCode, 500);
+  assert.equal(loud.logs.at(-1).error, 'InvalidParameterException');
+  assert.ok(!JSON.stringify(loud.logs).includes(EMAIL) && !JSON.stringify(loud.logs).includes('12345678') && !JSON.stringify(loud.logs).includes('eyJhbGciOiJSUzI1NiJ9'), loud.logs.at(-1).detail);
+  assert.match(loud.logs.at(-1).detail, /^1 validation error detected: Value '<address>' at 'userName' failed; code <digits>; token <token>$/);
+  assert.equal(loud.store.codesKept(), 0, 'no code went out, so none is counted');
+});
+
+test('the sign-in steps take only what they need', async () => {
+  const t = setup();
+  const cases = [
+    [{}, 400], [{ email: '' }, 400], [{ email: 'no-at-sign' }, 400], [{ email: 'a b@example.com' }, 400],
+    [{ email: `${'a'.repeat(250)}@example.com` }, 400], [{ email: EMAIL, extra: 1 }, 400], [{ email: 42 }, 400],
+  ];
+  for (const [body, status] of cases) assert.equal((await t.call('POST', '/api/sign-in', { body, token: null })).statusCode, status, JSON.stringify(body).slice(0, 60));
+  assert.equal(t.inbox.length, 0);
+  assert.equal((await t.call('POST', '/api/session', { body: { code: '12345678' }, token: null })).statusCode, 400, 'no sign-in step');
+  assert.equal((await t.call('POST', '/api/session/refresh', { body: {}, token: null })).statusCode, 400);
+  assert.equal((await t.call('POST', '/api/sign-out', { body: {}, token: null })).statusCode, 400);
+});
+
+test('Cognito busy is "try again in a moment", not a failure', async () => {
+  const busy = () => { throw Object.assign(new Error('Rate exceeded'), { name: 'TooManyRequestsException' }); };
+  const t = setup({ cognito: (c) => ({ ...c, startSignIn: async () => busy() }) });
+  const res = await t.askCode();
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.headers['Retry-After'], '1');
+  assert.equal(res.data.error, 'The notes are busy. Try again in a moment.');
+  assert.equal(t.store.codesKept(), 0, 'no code went out, so none is counted');
+});
+
+test('each answer is in the proxy shape API Gateway reads, and sets no cookie', async () => {
   const t = setup();
   const shape = (res) => Object.keys(res).filter((k) => k !== 'data').sort();
   const signIn = await t.signIn();
-  assert.deepEqual(shape(signIn), ['body', 'cookies', 'headers', 'isBase64Encoded', 'statusCode']);
-  // API Gateway sends each item of `cookies` as one Set-Cookie header. A header's value must be one string.
-  assert.equal(signIn.cookies.length, 1);
-  assert.match(signIn.cookies[0], new RegExp(`^__Host-notes_session=[0-9a-z]+\\.[A-Za-z0-9_-]{43}; Path=/; Max-Age=${limits.SESSION_DAYS * 86400}; HttpOnly; SameSite=Strict; Secure$`));
-  const answers = [signIn, await t.call('GET', '/api/notes'), await t.call('GET', '/'), await t.call('GET', '/api/nothing'), await t.call('POST', '/api/notes', { body: { text: 'x' } })];
+  const answers = [signIn, await t.call('GET', '/api/notes'), await t.call('GET', '/'), await t.call('GET', '/api/nothing'), await t.call('POST', '/api/notes', { body: { text: 'x' } }), await t.call('POST', '/api/sign-out', { body: { refresh: t.refresh } })];
   for (const res of answers) {
+    assert.deepEqual(shape(res), ['body', 'headers', 'isBase64Encoded', 'statusCode']);
     assert.ok(!Object.keys(res.headers).some((k) => k.toLowerCase() === 'set-cookie'), 'never a Set-Cookie header');
     assert.equal(typeof res.statusCode, 'number');
     assert.equal(typeof res.body, 'string');
     for (const [name, value] of Object.entries(res.headers)) assert.equal(typeof value, 'string', name);
   }
-  assert.deepEqual(answers.map((res) => res.isBase64Encoded), [false, false, true, false, false], 'only the compressed page is base64');
-  assert.deepEqual(shape(answers[1]), ['body', 'headers', 'isBase64Encoded', 'statusCode'], 'no cookies item when none is set');
-  const signOut = await t.call('DELETE', '/api/session');
-  assert.deepEqual(signOut.cookies, ['__Host-notes_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure']);
+  assert.deepEqual(answers.map((res) => res.isBase64Encoded), [false, false, true, false, false, false], 'only the compressed page is base64');
 });
 
-test('a Lambda function URL\'s event, the same format 2.0, still works: the Nuon module serves the app through one', async () => {
+test('a Lambda function URL\'s event, the same format 2.0, still works', async () => {
   const host = 'abc123example.lambda-url.us-east-2.on.aws';
-  const app = createApp({ env: ENV, store: memoryStore(), now: () => Date.UTC(2026, 10, 27, 12), log: () => {}, readTeamCode: async () => CODE });
-  const call = (method, rawPath, { body, cookie } = {}) => app.handle(apiEvent({
+  const pool = localCognito({ region: 'us-east-2', poolId: POOL_ID, clientId: CLIENT_ID, users: [EMAIL], now: () => Date.UTC(2026, 10, 27, 12) });
+  const app = createApp({ env: ENV, store: memoryStore(), now: () => Date.UTC(2026, 10, 27, 12), log: () => {}, cognito: pool });
+  const call = (method, rawPath, { body, token } = {}) => app.handle(apiEvent({
     method,
     rawPath,
     host,
-    headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: `https://${host}` },
-    cookies: cookie ? [cookie] : undefined,
+    headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', origin: `https://${host}`, ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   }), { invokedFunctionArn: FUNCTION_ARN });
-  const signIn = await call('POST', '/api/session', { body: { code: CODE } });
-  assert.equal(signIn.statusCode, 204);
-  const cookie = signIn.cookies[0].split(';')[0];
-  assert.equal((await call('POST', '/api/notes', { body: { text: 'Through a function URL' }, cookie })).statusCode, 201);
-  assert.deepEqual(JSON.parse((await call('GET', '/api/notes', { cookie })).body).notes.map((n) => n.text), ['Through a function URL']);
+  const token = pool.accessFor(EMAIL);
+  assert.equal((await call('POST', '/api/notes', { body: { text: 'Through a function URL' }, token })).statusCode, 201);
+  assert.deepEqual(JSON.parse((await call('GET', '/api/notes', { token })).body).notes.map((n) => n.text), ['Through a function URL']);
+});
+
+test('on this computer the answers drop Strict-Transport-Security, because http://localhost is not https', async () => {
+  const t = setup({ local: true });
+  const res = await t.signIn();
+  assert.equal(res.headers['Strict-Transport-Security'], undefined);
+  assert.equal((await setup().call('GET', '/api/health')).headers['Strict-Transport-Security'], 'max-age=31536000');
 });
 
 test('with no Host header, a change is held to the address API Gateway says it answered on', async () => {
@@ -179,170 +398,6 @@ test('with no Host header, a change is held to the address API Gateway says it a
   assert.equal((await add('https://evil.example.com')).statusCode, 403);
 });
 
-test('a cookies item that holds several cookies, as API Gateway may join them with commas, still finds the session', async () => {
-  const t = setup();
-  await t.signIn();
-  const session = t.cookie;
-  for (const joined of [`theme=dark, ${session}`, `${session},theme=dark`, `theme=dark; ${session}`]) {
-    assert.equal((await t.call('GET', '/api/session', { cookie: joined })).statusCode, 200, joined);
-  }
-  assert.equal((await t.call('GET', '/api/session', { cookie: `theme=dark, x${session}` })).statusCode, 401, 'only a whole name matches');
-});
-
-test('on this computer the cookie drops Secure and the __Host- prefix, because http://localhost is not https', async () => {
-  const t = setup({ local: true });
-  const res = await t.signIn();
-  assert.match(res.cookies[0], /^notes_session=/);
-  assert.ok(!res.cookies[0].includes('Secure'));
-  assert.equal(res.headers['Strict-Transport-Security'], undefined);
-});
-
-test('a session cookie that was changed, is too old or comes from the future is refused', async () => {
-  const t = setup();
-  await t.signIn();
-  const good = t.cookie;
-  assert.equal((await t.call('GET', '/api/session')).statusCode, 200);
-
-  const [name, value] = good.split('=');
-  const [issued, mac] = value.split('.');
-  const flip = mac.slice(0, -1) + (mac.endsWith('A') ? 'B' : 'A');
-  const later = (Number.parseInt(issued, 36) + 3600).toString(36);
-  for (const bad of [`${name}=${issued}.${flip}`, `${name}=${later}.${mac}`, `${name}=${issued}`, `${name}=`, `notes_session=${value}`]) {
-    assert.equal((await t.call('GET', '/api/session', { cookie: bad })).statusCode, 401, bad);
-  }
-
-  t.clock += (limits.SESSION_DAYS * 86400 - 60) * 1000;
-  assert.equal((await t.call('GET', '/api/session', { cookie: good })).statusCode, 200, 'still inside 30 days');
-  t.clock += 120_000;
-  assert.equal((await t.call('GET', '/api/session', { cookie: good })).statusCode, 401, 'past 30 days');
-
-  const t2 = setup();
-  await t2.signIn();
-  t2.clock -= 5 * 60_000; // the cookie now says it was made 5 minutes from now
-  assert.equal((await t2.call('GET', '/api/session')).statusCode, 401);
-});
-
-test('a stranger who guesses the code cannot make a session cookie with it: the key also holds the secret\'s version', async () => {
-  const t = setup();
-  t.app = createApp({ env: ENV, store: memoryStore(), now: () => t.clock, log: () => {}, readTeamCode: async () => ({ code: t.code, version: 'sample-version-0001' }) });
-  await t.signIn();
-  assert.equal((await t.call('GET', '/api/session')).statusCode, 200, 'a real session works');
-  const issued = Math.floor(t.clock / 1000).toString(36);
-  const made = (key) => `__Host-notes_session=${issued}.${createHmac('sha256', key).update(issued).digest('base64url')}`;
-  // The code alone, as a guesser would key it; the code with a version that is not the secret's.
-  for (const key of [`shared-notes session|${CODE}`, `shared-notes session||${CODE}`, `shared-notes session|v1|${CODE}`]) {
-    assert.equal((await t.call('GET', '/api/notes', { cookie: made(key) })).statusCode, 401, key);
-  }
-});
-
-test('a new version of the secret signs everyone out, even with the same code', async () => {
-  const t = setup();
-  let version = 'sample-version-0001';
-  t.app = createApp({ env: ENV, store: memoryStore(), now: () => t.clock, log: () => {}, readTeamCode: async () => ({ code: t.code, version }) });
-  await t.signIn();
-  version = 'sample-version-0002'; // the admin saved the secret again
-  t.clock += limits.CODE_CACHE_MS;
-  assert.equal((await t.call('GET', '/api/session')).statusCode, 401);
-  assert.equal((await t.call('POST', '/api/session', { body: { code: t.code } })).statusCode, 204, 'the code still signs in');
-});
-
-test('rotating the team code in Secrets Manager signs everyone out, and the new code works', async () => {
-  const t = setup();
-  await t.signIn();
-  const before = t.reads;
-  t.code = 'Np5Rw8Ky2Hd6Jf9Lq3Ts7Vb1';
-  // Within the cache the old session still works and the secret is not read again.
-  t.clock += 60_000;
-  assert.equal((await t.call('GET', '/api/session')).statusCode, 200);
-  assert.equal(t.reads, before);
-  // After the cache: the code is read again and the old session fails.
-  t.clock += limits.CODE_CACHE_MS;
-  assert.equal((await t.call('GET', '/api/session')).statusCode, 401);
-  assert.equal((await t.call('POST', '/api/session', { body: { code: CODE } })).statusCode, 401);
-  assert.equal((await t.call('POST', '/api/session', { body: { code: t.code } })).statusCode, 204);
-});
-
-test('a wrong code re-reads a rotated secret at most once in 30 seconds', async () => {
-  const t = setup();
-  await t.signIn(); // reads once
-  t.clock += limits.REREAD_MS;
-  const before = t.reads;
-  for (let i = 0; i < 20; i += 1) await t.call('POST', '/api/session', { body: { code: `wrong-code-number-${i}` } });
-  assert.equal(t.reads - before, 1);
-});
-
-test('a team code shorter than 20 characters is refused with what to do, and is read once per 5 minutes', async () => {
-  assert.equal(limits.MIN_CODE_LENGTH, 20);
-  const t = setup({ code: 'a-19-character-code' });
-  for (let i = 0; i < 10; i += 1) {
-    const res = await t.call('POST', '/api/session', { body: { code: 'a-19-character-code' } });
-    assert.equal(res.statusCode, 500);
-    assert.match(res.data.error, /shorter than 20 characters\. Ask your AWS admin/);
-  }
-  assert.equal(t.reads, 1, 'refusing every sign-in does not read Secrets Manager each time');
-  t.clock += limits.CODE_CACHE_MS;
-  t.code = 'a-longer-team-code-set-by-the-admin';
-  assert.equal((await t.call('POST', '/api/session', { body: { code: t.code } })).statusCode, 204);
-  assert.equal(t.reads, 2);
-});
-
-test('a network that sends 20 wrong codes in 10 minutes waits out the rest, and a right code clears no count', async () => {
-  const t = setup();
-  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  const A = '198.51.100.7';
-  const B = '203.0.113.9';
-  for (let i = 0; i < limits.WRONG_CODES - 1; i += 1) assert.equal((await send(A, `wrong-code-number-${i}`)).statusCode, 401);
-  assert.equal((await send(A, CODE)).statusCode, 204, 'a right code before the limit signs in');
-  // A guesser who also has a right code (a colleague on the same network) gains no more tries from it.
-  assert.equal((await send(A, 'wrong-code-number-last')).statusCode, 401);
-  assert.equal((await send(A, 'wrong-code-number-more')).statusCode, 429, 'the right code cleared nothing');
-  t.clock += 60_000;
-  const held = await send(A, CODE);
-  assert.equal(held.statusCode, 429, 'the right code too: otherwise the wait would not slow a guesser');
-  assert.equal(held.headers['Retry-After'], String(limits.WRONG_CODE_MS / 1000 - 60));
-  assert.equal(held.data.error, 'Too many wrong codes from your network. Try again in 9 minutes.');
-  assert.equal((await send(B, CODE)).statusCode, 204, 'another address is not held');
-  const reads = t.reads;
-  assert.equal((await send(A, 'wrong-code-number-x')).statusCode, 429);
-  assert.equal(t.reads, reads, 'a held address costs no Secrets Manager read');
-  t.clock += limits.WRONG_CODE_MS - 60_000;
-  assert.equal((await send(A, CODE)).statusCode, 204, 'after the 10 minutes the address may try again');
-});
-
-test('an IPv6 network is counted as one: its first 64 bits, as one home or office is given', async () => {
-  const { networkOf } = require('./server.js');
-  assert.equal(networkOf('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1:2::/64');
-  assert.equal(networkOf('2001:0db8:0001:0002::1'), '2001:db8:1:2::/64');
-  assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0::/64');
-  assert.equal(networkOf('2001:DB8::ffff:1%eth0'), '2001:db8:0:0::/64');
-  assert.equal(networkOf('::ffff:198.51.100.7'), '198.51.100.7', 'an IPv4 address written as IPv6 is that IPv4 address');
-  assert.equal(networkOf('198.51.100.7'), '198.51.100.7');
-
-  const t = setup();
-  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  for (let i = 0; i < limits.WRONG_CODES; i += 1) assert.equal((await send(`2001:db8:5:6::${(i + 1).toString(16)}`, `wrong-code-number-${i}`)).statusCode, 401);
-  assert.equal((await send('2001:db8:5:6:ffff:ffff:ffff:ffff', CODE)).statusCode, 429, 'a new address in the same /64 is held');
-  assert.equal((await send('2001:db8:5:7::1', CODE)).statusCode, 204, 'the next /64 is another network');
-});
-
-test('an IPv6 site is counted too, its first 48 bits, so one site cannot multiply its guesses by its networks', async () => {
-  const { siteOf } = require('./server.js');
-  assert.equal(siteOf('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), '2001:db8:1::/48');
-  assert.equal(siteOf('2001:db8::1'), '2001:db8:0::/48');
-  assert.equal(siteOf('198.51.100.7'), null, 'an IPv4 address has no site');
-  assert.equal(siteOf('::ffff:198.51.100.7'), null);
-  const t = setup();
-  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  // Each /64 stays under its own limit; together they reach the site's.
-  let sent = 0;
-  for (let net = 0; sent < limits.WRONG_CODES_SITE; net += 1) {
-    for (let i = 0; i < limits.WRONG_CODES - 1 && sent < limits.WRONG_CODES_SITE; i += 1, sent += 1) {
-      assert.equal((await send(`2001:db8:5:${net.toString(16)}::${(i + 1).toString(16)}`, `wrong-code-number-${sent}`)).statusCode, 401);
-    }
-  }
-  assert.equal((await send('2001:db8:5:ffff::1', CODE)).statusCode, 429, 'a /64 of the site that sent nothing is held too');
-  assert.equal((await send('2001:db8:6::1', CODE)).statusCode, 204, 'another site is not');
-});
 
 test('a log line names only a standard HTTP method, so a long made-up one cannot lengthen it', async () => {
   const t = setup();
@@ -354,40 +409,11 @@ test('a log line names only a standard HTTP method, so a long made-up one cannot
   assert.equal(t.logs.at(-1).method, 'GET');
 });
 
-test('wrong codes from many networks never hold a right code from another, so no stranger can keep the team out', async () => {
+
+test('changes from another site are refused, before the token, the body or Cognito is read', async () => {
   const t = setup();
   await t.signIn();
-  const session = t.cookie;
-  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  // A thousand networks, each one wrong code under its own limit: a trickle from anywhere.
-  for (let n = 0; n < 1000; n += 1) assert.equal((await send(`198.18.${n >> 8}.${n & 255}`, 'wrong-code-number-x')).statusCode, 401);
-  assert.equal((await send('203.0.113.9', CODE)).statusCode, 204, 'a right code from another network signs in');
-  assert.equal((await t.call('GET', '/api/notes', { cookie: session })).statusCode, 200, 'a signed-in browser keeps working');
-});
-
-test('the wrong-code memory stays bounded, forgets the oldest first, and filling it frees no held network', async () => {
-  const t = setup();
-  const send = (ip, code) => t.call('POST', '/api/session', { body: { code }, ip, cookie: null });
-  const ip = (n) => `198.18.${n >> 8}.${n & 255}`;
-  // Fill the memory with networks, letting each batch's 10 minutes pass as it goes.
-  const each = 190;
-  for (let n = 0; n < limits.MAX_ADDRESSES - 1; n += 1) {
-    if (n % each === 0) t.clock += limits.WRONG_CODE_MS;
-    assert.equal((await send(ip(n), 'wrong-code-number-y')).statusCode, 401);
-  }
-  t.clock += limits.WRONG_CODE_MS;
-  for (let i = 0; i < limits.WRONG_CODES; i += 1) await send('198.51.100.7', `wrong-code-number-${i}`);
-  assert.equal(t.app.networksRemembered(), limits.MAX_ADDRESSES);
-  // New networks past the memory's room push out the oldest, not the network being held.
-  for (let n = 0; n < 9; n += 1) assert.equal((await send(`203.0.113.${n}`, 'wrong-code-number-z')).statusCode, 401);
-  assert.equal(t.app.networksRemembered(), limits.MAX_ADDRESSES);
-  assert.equal((await send('198.51.100.7', CODE)).statusCode, 429);
-});
-
-test('changes from another site are refused, before the session or the body is read', async () => {
-  const t = setup();
-  await t.signIn();
-  const reads = t.reads;
+  const calls = { ...t.calls };
   const attempts = [
     { 'sec-fetch-site': 'cross-site' },
     { 'sec-fetch-site': 'same-site' },
@@ -395,14 +421,16 @@ test('changes from another site are refused, before the session or the body is r
     { 'sec-fetch-site': 'same-origin', origin: `http://${HOST}.example.com` },
   ];
   for (const headers of attempts) {
-    for (const [method, path] of [['POST', '/api/notes'], ['POST', '/api/session'], ['DELETE', '/api/session'], ['PATCH', '/api/notes/0000000000000000000000000']]) {
+    for (const [method, path] of [['POST', '/api/notes'], ['POST', '/api/sign-in'], ['POST', '/api/session'], ['POST', '/api/session/refresh'], ['POST', '/api/sign-out'], ['PATCH', '/api/notes/0000000000000000000000000']]) {
       const res = await t.call(method, path, { headers, body: { text: 'x' } });
       assert.equal(res.statusCode, 403, `${method} ${path} ${JSON.stringify(headers)}`);
     }
   }
-  assert.equal(t.reads, reads);
+  assert.deepEqual(t.calls, calls);
+  assert.equal(t.inbox.length, 1, 'only the sign-in\'s own code');
   assert.equal((await t.call('POST', '/api/notes', { headers: { origin: `https://${HOST}` }, body: { text: 'From the page' } })).statusCode, 201);
 });
+
 
 test('bodies must be one small JSON object with only the known fields', async () => {
   const t = setup();
@@ -642,16 +670,8 @@ test('export comes in pages of 100 that join into the whole file, each read at h
   }
 });
 
-test('an invite gives the team code only to someone signed in', async () => {
-  const t = setup();
-  assert.equal((await t.call('GET', '/api/invite')).statusCode, 401);
-  await t.signIn();
-  const res = await t.call('GET', '/api/invite');
-  assert.deepEqual(res.data, { code: CODE });
-  assert.equal(res.headers['Cache-Control'], 'no-store');
-});
 
-test('"where it runs" names the account, Region, function, table and secret, and nothing secret', async () => {
+test('"where it runs" names the account, Region, function, table and user pool, and nothing secret', async () => {
   const t = setup();
   await t.signIn();
   const res = await t.call('GET', '/api/where');
@@ -663,14 +683,15 @@ test('"where it runs" names the account, Region, function, table and secret, and
     regionName: 'US East (Ohio)',
     function: 'shared-notes-app',
     table: 'shared-notes-notes',
-    secret: 'shared-notes/team-code',
+    userPool: POOL_ID,
   });
-  assert.ok(!res.body.includes(CODE));
+  assert.ok(!res.body.includes(EMAIL) && !res.body.includes(t.access));
 
   const local = setup({ local: true });
   await local.signIn();
   assert.deepEqual((await local.call('GET', '/api/where')).data, { local: true, version: 'v2' });
 });
+
 
 test('search arrives in v2: the session says which features this version has', async () => {
   for (const [version, search] of [['v1', false], ['v2', true]]) {
@@ -709,24 +730,26 @@ test('a busy table answers 503 with Retry-After; any other failure says nothing 
   }
 });
 
-test('one log line per request, with times and never a note, a name or the code', async () => {
+
+test('one log line per request, with times and never a note, a name, an address or a code', async () => {
   const t = setup();
   await t.signIn();
   await t.call('POST', '/api/notes', { body: { text: 'Quarterly plan for Ada', author: 'Ada Lovelace' } });
-  await t.call('GET', '/api/invite');
+  await t.call('GET', '/api/where');
   await t.call('GET', '/api/export');
-  assert.equal(t.logs.length, 4);
+  assert.equal(t.logs.length, 5);
   const all = JSON.stringify(t.logs);
-  for (const secret of ['Quarterly', 'Ada', CODE]) assert.ok(!all.includes(secret), secret);
-  assert.deepEqual(t.logs.map((l) => [l.route, l.method, l.status]), [['sign-in', 'POST', 204], ['add', 'POST', 201], ['invite', 'GET', 200], ['export', 'GET', 200]]);
-  assert.equal(typeof t.logs[1].dynamodb_ms, 'number');
+  for (const secret of ['Quarterly', 'Ada', EMAIL, t.inbox[0].code]) assert.ok(!all.includes(secret), secret);
+  assert.deepEqual(t.logs.map((l) => [l.route, l.method, l.status]), [['sign-in', 'POST', 200], ['session-start', 'POST', 200], ['add', 'POST', 201], ['where', 'GET', 200], ['export', 'GET', 200]]);
+  assert.equal(typeof t.logs[2].dynamodb_ms, 'number');
 });
+
 
 test('answers carry Server-Timing for the page\'s request list, and the safety headers', async () => {
   const t = setup();
   await t.signIn();
   const res = await t.call('GET', '/api/notes');
-  assert.match(res.headers['Server-Timing'], /^(secret;dur=[\d.]+, )?dynamodb;dur=[\d.]+, app;dur=[\d.]+$/);
+  assert.match(res.headers['Server-Timing'], /^(cognito;dur=[\d.]+, )?dynamodb;dur=[\d.]+, app;dur=[\d.]+$/);
   assert.equal(res.headers['X-Content-Type-Options'], 'nosniff');
   assert.equal(res.headers['Referrer-Policy'], 'no-referrer');
   assert.equal(res.headers['Cross-Origin-Opener-Policy'], 'same-origin');

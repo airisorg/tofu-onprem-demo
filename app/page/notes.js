@@ -1,6 +1,8 @@
-// The notes page: sign in, then list, add, edit, pin, delete, search (v2) and export notes. It talks only to its own
-// server (/api/...), builds every element with textContent, and keeps nothing secret: the session cookie is HttpOnly,
-// so this script never sees it, and an invite link's code is taken out of the address before anything else runs.
+// The notes page: sign in with an emailed code, then list, add, edit, pin, delete, search (v2) and export notes. It
+// talks only to its own server (/api/...) and builds every element with textContent. After sign-in it keeps Cognito's
+// access and refresh tokens in this browser's storage, which only this page's one script can read (the content policy
+// lets nothing else run), and sends the access token with each request. The code itself is kept nowhere: not in
+// storage, not in the address, and not in the field once it has been used.
 (() => {
   'use strict';
 
@@ -8,12 +10,14 @@
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const NAME_KEY = 'shared-notes:name';
+  const SIGN_IN_KEY = 'shared-notes:sign-in'; // { access, refresh, expiresAt }: the tokens, never the code
+  const RENEW_EARLY_MS = 60_000; // a token this close to expiring is renewed before it is sent
   const REFRESH_MS = 30_000;
   const MAX_TEXT = 4000;
   const MAX_SHOWN = 500; // notes the page holds; export has them all
   const BUSY = 'The notes are busy. Try again in a moment.';
 
-  const state = { notes: [], more: false, session: null, query: '', busy: new Set(), trace: [] };
+  const state = { notes: [], more: false, session: null, tokens: null, step: null, query: '', busy: new Set(), trace: [] };
 
   // ---- Talking to the server ---------------------------------------------------------------------------------------
 
@@ -23,31 +27,45 @@
 
   // What each request does, in words, for the panel's list of recent requests.
   function describe(method, path, body) {
-    if (path === '/api/session') return { POST: 'Sign in', DELETE: 'Sign out', GET: 'Check sign-in' }[method];
+    if (path === '/api/sign-in') return 'Email a sign-in code';
+    if (path === '/api/session') return { POST: 'Sign in with the code', GET: 'Check sign-in' }[method];
+    if (path === '/api/session/refresh') return 'Renew sign-in';
+    if (path === '/api/sign-out') return 'Sign out';
     if (path === '/api/notes') return method === 'POST' ? 'Add a note' : 'Load notes';
     if (path.startsWith('/api/notes/')) {
       if (method === 'DELETE') return 'Delete a note';
       return body && 'pinned' in body ? (body.pinned ? 'Pin a note' : 'Unpin a note') : 'Edit a note';
     }
-    return { '/api/where': 'Read where it runs', '/api/invite': 'Make an invite link', '/api/export': 'Export notes' }[path.split('?')[0]] ?? path;
+    return { '/api/where': 'Read where it runs', '/api/export': 'Export notes' }[path.split('?')[0]] ?? path;
   }
 
-  async function api(method, path, body, { tries = 3 } = {}) {
+  // The sign-in steps themselves carry no token; every other request needs one.
+  const OPEN = new Set(['POST /api/sign-in', 'POST /api/session', 'POST /api/session/refresh', 'POST /api/sign-out']);
+
+  async function api(method, path, body, { tries = 3, renewed = false } = {}) {
+    const signed = !OPEN.has(`${method} ${path.split('?')[0]}`);
+    if (signed && state.tokens && Date.now() > state.tokens.expiresAt - RENEW_EARLY_MS) await renew();
     for (let attempt = 0; ; attempt += 1) {
       const started = performance.now();
       let res;
       try {
         res = await fetch(path, {
           method,
-          headers: body ? { 'Content-Type': 'application/json' } : {},
+          headers: {
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+            ...(signed && state.tokens ? { Authorization: `Bearer ${state.tokens.access}` } : {}),
+          },
           body: body ? JSON.stringify(body) : undefined,
-          credentials: 'same-origin',
+          credentials: 'omit',
           cache: 'no-store',
         });
       } catch {
         throw new Problem(0, "Can't reach your notes. Check your connection, then try again.");
       }
       record(describe(method, path, body), res, performance.now() - started);
+      // An access token that has expired, or was refused, is renewed once with the refresh token, and the request
+      // sent again.
+      if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true });
       // Busy (AWS throttled a request): wait a moment and try again. An answer that asks for a long wait (too many wrong
       // codes) is shown instead.
       const wait = Number(res.headers.get('Retry-After')) || 0;
@@ -58,7 +76,10 @@
       if (res.status === 204) return null;
       if (res.ok) return res.json();
       const data = await res.json().catch(() => null);
-      if (res.status === 401 && path !== '/api/session') showSignIn('Your session ended. Enter the team code again.');
+      if (res.status === 401 && signed) {
+        forget();
+        showSignIn('Your sign-in has ended. Sign in again with your email.');
+      }
       // AWS answers 429 itself, without the app's words, when requests come faster than the API's throttle lets through.
       const busy = res.status === 429 || res.status === 503;
       throw new Problem(res.status, data?.error ?? (busy ? BUSY : 'Something went wrong. Try again.'));
@@ -84,7 +105,7 @@
     list.replaceChildren(...state.trace.map((t, i) => {
       const parts = [];
       if (t.timing.dynamodb !== undefined) parts.push(`DynamoDB ${ms(t.timing.dynamodb)}`);
-      if (t.timing.secret !== undefined) parts.push(`Secrets Manager ${ms(t.timing.secret)}`);
+      if (t.timing.cognito !== undefined) parts.push(`Cognito ${ms(t.timing.cognito)}`);
       if (t.timing.app !== undefined) parts.push(`server ${ms(t.server)}`);
       // The first check on a fresh browser answers 401: an expected "not signed in yet", not a failure.
       const signedOut = t.what === 'Check sign-in' && t.status === 401;
@@ -140,13 +161,72 @@
     for (const v of $$('[data-view]')) v.hidden = v.dataset.view !== view;
   }
 
+  // Sign-in, step one: the email form. Step two (showCode) is the code form, in the same view.
   function showSignIn(message = '') {
     state.session = null;
+    const email = state.step?.email ?? '';
+    state.step = null;
     show('signin');
-    const err = $('[data-error="signin"]');
+    $('[data-form="code"]').hidden = true;
+    $('[data-form="signin"]').hidden = false;
+    const input = $('[data-form="signin"] input');
+    if (email && !input.value) input.value = email;
+    showError('signin', message);
+    showError('code', '');
+    input.focus();
+  }
+
+  function showCode(to) {
+    $('[data-form="signin"]').hidden = true;
+    const form = $('[data-form="code"]');
+    form.hidden = false;
+    $('[data-code-sent]').textContent = `We emailed a code to ${to}. It works for a few minutes.`;
+    showError('code', '');
+    $('input', form).value = '';
+    $('input', form).focus();
+  }
+
+  function showError(which, message) {
+    const err = $(`[data-error="${which}"]`);
+    if (!err) return;
     err.textContent = message;
     err.hidden = !message;
-    $('[data-form="signin"] input').focus();
+  }
+
+  // ---- The tokens ---------------------------------------------------------------------------------------------------
+
+  function keep(tokens) {
+    state.tokens = tokens;
+    try { localStorage.setItem(SIGN_IN_KEY, JSON.stringify(tokens)); } catch { /* storage off: kept for this page only */ }
+  }
+
+  function kept() {
+    try {
+      const t = JSON.parse(localStorage.getItem(SIGN_IN_KEY) ?? 'null');
+      return t && typeof t.access === 'string' && typeof t.refresh === 'string' && Number.isFinite(t.expiresAt) ? t : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function forget() {
+    state.tokens = null;
+    try { localStorage.removeItem(SIGN_IN_KEY); } catch { /* storage off */ }
+  }
+
+  // A new access token for the refresh token. Requests that find the token expired at the same moment share one renewal.
+  let renewing = null;
+  function renew() {
+    const refresh = state.tokens?.refresh;
+    if (!refresh) return Promise.resolve(false);
+    renewing ??= api('POST', '/api/session/refresh', { refresh })
+      .then(({ tokens }) => {
+        if (state.tokens?.refresh !== refresh) return false; // signed out meanwhile
+        keep({ ...state.tokens, access: tokens.access, expiresAt: Date.now() + tokens.expiresIn * 1000 });
+        return true;
+      }, () => false)
+      .finally(() => { renewing = null; });
+    return renewing;
   }
 
   async function showNotes() {
@@ -369,14 +449,14 @@
     const region = ok(/^[a-z]{2}(-[a-z]+)+-\d$/, w.region);
     const table = ok(/^[A-Za-z0-9_.-]{3,255}$/, w.table);
     const fn = ok(/^[A-Za-z0-9_-]{1,64}$/, w.function);
-    const secret = ok(/^[A-Za-z0-9/_+=.@-]{1,512}$/, w.secret);
+    const pool = ok(/^[a-z]{2}(-[a-z]+)+-\d_[A-Za-z0-9]{1,100}$/, w.userPool);
     const enc = encodeURIComponent;
     facts.replaceChildren(
       ...row('Account', ok(/^\d{12}$/, w.account), 'Your AWS account'),
       ...row('Region', region, w.regionName),
       ...row('Notes', table, 'DynamoDB table', region && table ? consoleUrl(region, `dynamodbv2/home?region=${region}#item-explorer?table=${enc(table)}`) : null),
       ...row('App', fn, 'Lambda function', region && fn ? consoleUrl(region, `lambda/home?region=${region}#/functions/${enc(fn)}`) : null),
-      ...row('Team code', secret, 'Secrets Manager', region && secret ? consoleUrl(region, `secretsmanager/secret?name=${enc(secret)}&region=${region}`) : null),
+      ...row('Sign-in', pool, 'Cognito user pool: who may sign in', region && pool ? consoleUrl(region, `cognito/v2/idp/user-pools/${enc(pool)}/users?region=${region}`) : null),
       ...row('Version', w.version),
     );
     for (const a of $$('a', facts)) a.prepend(svgUse('i-out'));
@@ -391,33 +471,7 @@
     return svg;
   }
 
-  // ---- Invite, export, sign in and out ------------------------------------------------------------------------------
-
-  async function openInvite() {
-    const dialog = $('[data-dialog="invite"]');
-    const input = $('[data-invite-link]', dialog);
-    input.value = '';
-    dialog.showModal();
-    try {
-      const { code } = await api('GET', '/api/invite');
-      input.value = `${location.origin}/#join=${encodeURIComponent(code)}`;
-      input.select();
-    } catch (err) {
-      input.value = err.message;
-    }
-  }
-
-  async function copyInvite(button) {
-    const input = $('[data-invite-link]');
-    try {
-      await navigator.clipboard.writeText(input.value);
-      button.textContent = 'Copied';
-    } catch {
-      input.select();
-      button.textContent = 'Press ⌘C to copy';
-    }
-    setTimeout(() => { button.textContent = 'Copy link'; }, 2500);
-  }
+  // ---- Export, sign in and out ----------------------------------------------------------------------------------------
 
   // The server sends the notes in pages; the file is every page joined, saved once the last one is in.
   async function exportNotes() {
@@ -449,19 +503,39 @@
     }
   }
 
-  async function signIn(code, { fromLink = false } = {}) {
-    const err = $('[data-error="signin"]');
-    if (err) { err.hidden = true; err.textContent = ''; }
+  // Step one: Cognito emails a code to the address, if it may sign in.
+  async function sendCode(email) {
+    showError('signin', '');
     const btn = $('[data-form="signin"] button');
-    if (btn) btn.disabled = true;
+    btn.disabled = true;
     try {
-      await api('POST', '/api/session', { code });
-      state.session = await api('GET', '/api/session');
+      const { challenge, to } = await api('POST', '/api/sign-in', { email });
+      state.step = { challenge, email };
+      showCode(to || email);
+    } catch (err) {
+      showError('signin', err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // Step two: the code. The answer is the session this page shows, and the tokens it keeps.
+  async function enterCode(code) {
+    showError('code', '');
+    const form = $('[data-form="code"]');
+    const btn = $('button[type="submit"]', form);
+    btn.disabled = true;
+    try {
+      const { tokens, ...session } = await api('POST', '/api/session', { challenge: state.step?.challenge ?? '', code });
+      keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000 });
+      state.step = null;
+      state.session = session;
       await showNotes();
     } catch (err) {
-      showSignIn(fromLink && err.status === 401 ? "That invite link doesn't work any more. Ask a colleague for a new one." : err.message);
+      showError('code', err.message);
     } finally {
-      if (btn) btn.disabled = false;
+      $('input', form).value = '';
+      btn.disabled = false;
     }
   }
 
@@ -469,15 +543,25 @@
 
   $('[data-form="signin"]').addEventListener('submit', (e) => {
     e.preventDefault();
-    const err = $('[data-error="signin"]');
-    const code = e.target.code.value.trim();
+    const email = e.target.email.value.trim();
+    if (!email) {
+      showError('signin', 'Enter your email.');
+      e.target.email.focus?.();
+      return;
+    }
+    sendCode(email);
+  });
+  $('[data-form="code"]').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = e.target.code.value.replace(/\s+/g, '');
     if (!code) {
-      if (err) { err.textContent = 'Enter your team code.'; err.hidden = false; }
+      showError('code', 'Enter the code from the email.');
       e.target.code.focus?.();
       return;
     }
-    signIn(code);
+    enterCode(code);
   });
+  $('[data-restart]').addEventListener('click', () => showSignIn());
 
   $('[data-form="compose"]').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -517,13 +601,14 @@
     if (act === 'cancel') render();
   });
 
-  $('[data-open="invite"]').addEventListener('click', openInvite);
-  $('[data-copy]').addEventListener('click', (e) => copyInvite(e.currentTarget));
   $('[data-export]').addEventListener('click', exportNotes);
+  // Signing out forgets the tokens here and asks Cognito to revoke the refresh token.
   $('[data-signout]').addEventListener('click', async () => {
-    try { await api('DELETE', '/api/session'); } catch { /* signed out either way */ }
+    const refresh = state.tokens?.refresh;
+    forget();
     state.notes = [];
     showSignIn();
+    if (refresh) try { await api('POST', '/api/sign-out', { refresh }); } catch { /* signed out here either way */ }
   });
 
   // Other people's notes arrive every 30 seconds while the page is open, and at once when it comes back into view.
@@ -536,29 +621,16 @@
 
   // ---- Start --------------------------------------------------------------------------------------------------------
 
-  // An invite link carries the team code after #join=. Take it out of the address first, so it is not left in the
-  // history or copied on with the page's address. Null when the address has no invite.
-  function takeInvite() {
-    const join = /^#join=(.+)$/.exec(location.hash);
-    if (!join) return null;
-    history.replaceState(null, '', location.pathname + location.search);
-    try { return decodeURIComponent(join[1]); } catch { return ''; } // a broken link: the sign-in says so
-  }
-
-  // An invite opened in a tab that already shows this page changes only the part after #, and the page stays loaded.
-  window.addEventListener('hashchange', () => {
-    const code = takeInvite();
-    if (code !== null) signIn(code, { fromLink: true });
-  });
-
-  // Signed in already, or not. Only "not signed in" asks for the code: when the notes are busy or out of reach, the
-  // page says so and looks again, since someone who came in by an invite link may not have the code.
+  // Signed in already, or not. Only "not signed in" asks for an email: when the notes are busy or out of reach, the
+  // page says so and looks again, and keeps the tokens it has.
   async function start(waitMs = 5000) {
+    state.tokens ??= kept();
+    if (!state.tokens) return showSignIn();
     try {
       state.session = await api('GET', '/api/session');
       await showNotes();
     } catch (err) {
-      if (err.status === 401) return showSignIn();
+      if (err.status === 401) return; // api() has asked for the email already
       show('loading');
       const what = err.message.replace(/ (?:Check your connection, then try again|Try again[^.]*)\.$/, '');
       $('[data-view="loading"]').textContent = `${what} Trying again in ${Math.round(waitMs / 1000)} seconds…`;
@@ -566,7 +638,5 @@
     }
   }
 
-  const code = takeInvite();
-  if (code !== null) signIn(code, { fromLink: true });
-  else start();
+  start();
 })();

@@ -1,822 +1,982 @@
 [
- {
-  "name": "sham: a comment in the server",
-  "harmless": true,
-  "file": "app/server.js",
-  "from": "/** Compares two strings in constant time. */",
-  "to": "/** Compares two strings in constant time. (sham) */"
- },
- {
-  "name": "sham: a comment in the template",
-  "harmless": true,
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "// The code the team types into the page.",
-  "to": "// (sham) The code the team types into the page."
- },
- {
-  "name": "session cookie without HttpOnly",
-  "file": "app/server.js",
-  "from": "const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; ",
-  "to": "const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; "
- },
- {
-  "name": "session cookie SameSite=Lax",
-  "file": "app/server.js",
-  "from": "86400}; HttpOnly; SameSite=Strict${local",
-  "to": "86400}; HttpOnly; SameSite=Lax${local"
- },
- {
-  "name": "session cookie without Secure",
-  "file": "app/server.js",
-  "from": "SameSite=Strict${local ? '' : '; Secure'}`;\n    return",
-  "to": "SameSite=Strict`;\n    return"
- },
- {
-  "name": "cookie name without __Host-",
-  "file": "app/server.js",
-  "from": "local ? 'notes_session' : '__Host-notes_session'",
-  "to": "local ? 'notes_session' : 'notes_session'"
- },
- {
-  "name": "routes skip the sign-in check",
-  "file": "app/server.js",
-  "from": "if (route.opts.auth && !(await signedIn(request)))",
-  "to": "if (false && route.opts.auth && !(await signedIn(request)))"
- },
- {
-  "name": "export open without sign-in",
-  "file": "app/server.js",
-  "from": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }, { auth: true }],",
-  "to": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }],"
- },
- {
-  "name": "invite open without sign-in",
-  "file": "app/server.js",
-  "from": "json(200, { code: await teamCode(r.trace) }), { auth: true }],",
-  "to": "json(200, { code: await teamCode(r.trace) })],"
- },
- {
-  "name": "old sessions never expire",
-  "file": "app/server.js",
-  "from": "now() - issuedMs > SESSION_DAYS * 86_400_000",
-  "to": "false"
- },
- {
-  "name": "sessions from the future accepted",
-  "file": "app/server.js",
-  "from": "issuedMs > now() + 60_000 || ",
-  "to": ""
- },
- {
-  "name": "session MAC not checked",
-  "file": "app/server.js",
-  "from": "return withCode(request.trace, (c) => same(sign(c, m[1]), m[2]));",
-  "to": "return true;"
- },
- {
-  "name": "any code signs in",
-  "file": "app/server.js",
-  "from": "await withCode(r.trace, (c) => same(given.trim(), c))",
-  "to": "true"
- },
- {
-  "name": "a short team code allowed",
-  "file": "app/server.js",
-  "from": "    if (code.length < MIN_CODE_LENGTH) {",
-  "to": "    if (false) {"
- },
- {
-  "name": "a rotated code never re-read",
-  "file": "app/server.js",
-  "from": "return check(await teamCode(trace, { fresh: true }));",
-  "to": "return false;"
- },
- {
-  "name": "re-read on every failure",
-  "file": "app/server.js",
-  "from": "if (now() - codeReadAt < REREAD_MS) return false;",
-  "to": ""
- },
- {
-  "name": "Sec-Fetch-Site ignored",
-  "file": "app/server.js",
-  "from": "if (site && site !== 'same-origin') throw",
-  "to": "if (false) throw"
- },
- {
-  "name": "Origin ignored",
-  "file": "app/server.js",
-  "from": "if (host !== (h.host ?? event?.requestContext?.domainName)) throw",
-  "to": "if (false) throw"
- },
- {
-  "name": "no body size limit",
-  "file": "app/server.js",
-  "from": "if (Buffer.byteLength(text) > MAX_BODY_BYTES)",
-  "to": "if (false)"
- },
- {
-  "name": "no note length limit",
-  "file": "app/server.js",
-  "from": "if ([...value].length > MAX_TEXT)",
-  "to": "if (false)"
- },
- {
-  "name": "no name length limit",
-  "file": "app/server.js",
-  "from": "if ([...value].length > MAX_AUTHOR)",
-  "to": "if (false)"
- },
- {
-  "name": "unknown fields accepted",
-  "file": "app/server.js",
-  "from": "if (!Object.hasOwn(types, key)) throw new Refusal(400, `Unknown field: ${key.slice(0, 40)}.`);",
-  "to": ""
- },
- {
-  "name": "field types not checked",
-  "file": "app/server.js",
-  "from": "if (typeof value !== types[key]) throw new Refusal(400, `${key} must be a ${types[key]}.`);",
-  "to": ""
- },
- {
-  "name": "control characters kept",
-  "file": "app/server.js",
-  "from": ".replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '')",
-  "to": ""
- },
- {
-  "name": "CSP allows inline script",
-  "file": "app/server.js",
-  "from": "`script-src ${hash(js)}`,",
-  "to": "\"script-src 'unsafe-inline'\","
- },
- {
-  "name": "CSP lets other sites frame the page",
-  "file": "app/server.js",
-  "from": "\"frame-ancestors 'none'\",",
-  "to": ""
- },
- {
-  "name": "nosniff dropped",
-  "file": "app/server.js",
-  "from": "'X-Content-Type-Options': 'nosniff',",
-  "to": ""
- },
- {
-  "name": "the log carries the request body",
-  "file": "app/server.js",
-  "from": "    log({\n      route: out.route,",
-  "to": "    log({\n      body: request.event?.body,\n      route: out.route,"
- },
- {
-  "name": "throttling answered as a server error",
-  "file": "app/server.js",
-  "from": "if (isThrottle(err)) return",
-  "to": "if (false) return"
- },
- {
-  "name": "an update can recreate a deleted note",
-  "file": "app/server.js",
-  "from": "          ConditionExpression: 'attribute_exists(sk)',",
-  "to": ""
- },
- {
-  "name": "a new note can overwrite another",
-  "file": "app/server.js",
-  "from": "ConditionExpression: 'attribute_not_exists(sk)',",
-  "to": ""
- },
- {
-  "name": "notes read eventually consistent",
-  "file": "app/server.js",
-  "from": "ConsistentRead: consistent,",
-  "to": "ConsistentRead: false,"
- },
- {
-  "name": "status reader without external id",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "              StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') },\n",
-  "to": ""
- },
- {
-  "name": "status reader reads every stack",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "Resource: ref('AWS::StackId'),",
-  "to": "Resource: '*',"
- },
- {
-  "name": "sham: a comment on the status reader's trust",
-  "harmless": true,
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "The condition still lets in no other role or user of that account.",
-  "to": "(sham) The condition still lets in no other role or user of that account."
- },
- {
-  "name": "status reader trusts the job role itself, which stops working once the role is made again",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "Principal: { AWS: vendorAccount },",
-  "to": "Principal: { AWS: connectorRoleArn },"
- },
- {
-  "name": "status reader lets in any role or user of the vendor's account",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "              ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },\n",
-  "to": ""
- },
- {
-  "name": "status reader lets in any role name in the vendor's account",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },",
-  "to": "ArnLike: { 'aws:PrincipalArn': connectorRoleArn.replace(/role\\/.*$/, 'role/*') },"
- },
- {
-  "name": "status reader trusts an account other than the job role's",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "const vendorAccount = `arn:${role[1]}:iam::${role[2]}:root`;",
-  "to": "const vendorAccount = `arn:${role[1]}:iam::123456789012:root`;"
- },
- {
-  "name": "status reader may call DescribeStackResources, which the job never calls",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "                'cloudformation:DescribeStackEvents',\n",
-  "to": "                'cloudformation:DescribeStackEvents',\n                'cloudformation:DescribeStackResources',\n"
- },
- {
-  "name": "app may read any secret",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "Action: 'secretsmanager:GetSecretValue', Resource: ref('TeamCodeSecret') }",
-  "to": "Action: 'secretsmanager:GetSecretValue', Resource: '*' }"
- },
- {
-  "name": "table read cap raised",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "export const MAX_READS = 25;",
-  "to": "export const MAX_READS = 2500;"
- },
- {
-  "name": "no throttle: the API lets every request through",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
-  "to": ""
- },
- {
-  "name": "template accepts a throttle of 100 a second",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "export const MAX_RATE = 10;",
-  "to": "export const MAX_RATE = 100;"
- },
- {
-  "name": "Lambda report lines logged",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "SystemLogLevel: 'WARN'",
-  "to": "SystemLogLevel: 'INFO'"
- },
- {
-  "name": "backups off",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "PointInTimeRecoveryEnabled: true",
-  "to": "PointInTimeRecoveryEnabled: false"
- },
- {
-  "name": "a release to a public bucket",
-  "file": "deploy/cloudformation/release.mjs",
-  "from": ".every((k) => block[k] === true)",
-  "to": ".some((k) => block[k] === true)"
- },
- {
-  "name": "a cheaper ceiling than the calculation",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"usd_per_month\": 574.69",
-  "to": "\"usd_per_month\": 57.47"
- },
- {
-  "name": "a Nuon ceiling that leaves out the installer",
-  "file": "tofu/onboarding.nuon.json",
-  "from": "\"usd_per_month\": 403.55",
-  "to": "\"usd_per_month\": 339.6"
- },
- {
-  "name": "an update that resets a setting",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ",
-  "to": ""
- },
- {
-  "name": "a real-looking account in the onboarding file",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"aws_accounts\": [\"123456789012\"]",
-  "to": "\"aws_accounts\": [\"444455556666\"]"
- },
- {
-  "name": "an onboarding file that names a template the repo does not have",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"template\": \"deploy/cloudformation/template.json\"",
-  "to": "\"template\": \"deploy/cloudformation/template-old.json\""
- },
- {
-  "name": "a brand color that is not the app's accent",
-  "file": "tofu/onboarding.nuon.json",
-  "from": "\"color\": \"#0f766e\"",
-  "to": "\"color\": \"#0f766f\""
- },
- {
-  "name": "pinning a note marks it edited (memory store)",
-  "file": "app/local.mjs",
-  "from": "Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});",
-  "to": "Object.assign(note, changes, { updated: at });"
- },
- {
-  "name": "pinning a note marks it edited (DynamoDB)",
-  "file": "app/server.js",
-  "from": "sets.push('#pinned = :pinned');",
-  "to": "sets.push('#pinned = :pinned'); names['#updated'] = 'updated'; values[':updated'] = { N: String(at) }; sets.push('#updated = :updated');"
- },
- {
-  "name": "editing a note leaves its edited time alone (DynamoDB)",
-  "file": "app/server.js",
-  "from": "sets.push('#text = :text', '#updated = :updated');",
-  "to": "sets.push('#text = :text');"
- },
- {
-  "name": "the release fingerprint hashes the file bytes",
-  "file": "deploy/cloudformation/release.mjs",
-  "from": ".update(JSON.stringify(sorted(JSON.parse(json))))",
-  "to": ".update(json)"
- },
- {
-  "name": "a team code too short to use is read from Secrets Manager on every sign-in",
-  "file": "app/server.js",
-  "from": "      codeReadAt = now();\n    }\n    if (code.length < MIN_CODE_LENGTH) {",
-  "to": "      codeReadAt = code.length < MIN_CODE_LENGTH ? -Infinity : now();\n    }\n    if (code.length < MIN_CODE_LENGTH) {"
- },
- {
-  "name": "wrong codes are never limited",
-  "file": "app/server.js",
-  "from": "      stopIfTooManyWrong(counted);\n",
-  "to": ""
- },
- {
-  "name": "a wrong code is not counted",
-  "file": "app/server.js",
-  "from": "        wrongCode(counted);\n",
-  "to": ""
- },
- {
-  "name": "a right code clears the wrong-code count, so a guesser on a colleague's network starts over",
-  "file": "app/server.js",
-  "from": "      return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };",
-  "to": "      wrong.delete(network);\n      return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };"
- },
- {
-  "name": "the wrong-code limit counts only the first wrong code",
-  "file": "app/server.js",
-  "from": "if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; continue; }",
-  "to": "if (seen && now() - seen.since < WRONG_CODE_MS) { continue; }"
- },
- {
-  "name": "the wrong-code memory grows without end",
-  "file": "app/server.js",
-  "from": "    while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);\n",
-  "to": ""
- },
- {
-  "name": "export reads at full cost",
-  "file": "app/server.js",
-  "from": "store.list(EXPORT_PAGE, { after, consistent: false })",
-  "to": "store.list(EXPORT_PAGE, { after })"
- },
- {
-  "name": "export takes any text as where to start",
-  "file": "app/server.js",
-  "from": "if (after !== null && !ID.test(after)) throw",
-  "to": "if (false) throw"
- },
- {
-  "name": "export repeats its heading on every page",
-  "file": "app/server.js",
-  "from": "markdown: `${after === null ? exportHeading({ team, at: now() }) : ''}",
-  "to": "markdown: `${exportHeading({ team, at: now() })}"
- },
- {
-  "name": "DynamoDB export starts at the top whatever page was asked for",
-  "file": "app/server.js",
-  "from": "let start = after ? key(after) : undefined;",
-  "to": "let start = undefined;"
- },
- {
-  "name": "the page saves only the first page of an export",
-  "file": "app/page/notes.js",
-  "from": "      } while (after);",
-  "to": "      } while (false);"
- },
- {
-  "name": "the page retries an answer that asks for a long wait",
-  "file": "app/page/notes.js",
-  "from": "&& wait <= 2 && attempt < tries - 1",
-  "to": "&& attempt < tries - 1"
- },
- {
-  "name": "the page leaves the Export button off after an export",
-  "file": "app/page/notes.js",
-  "from": "    } finally {\n      button.disabled = false;\n      button.textContent = 'Export';",
-  "to": "    } finally {\n      button.textContent = 'Export';"
- },
- {
-  "name": "the no-throttle choice says nothing of what a new account can cost",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "        { \"label\": \"The same with no throttle, in a new AWS account, which runs at most 10 Lambda functions at once\", \"usd_per_month\": 526445.71, \"with\": \"with no throttle in a new account\" },\n",
-  "to": ""
- },
- {
-  "name": "every address of one IPv6 network counted on its own",
-  "file": "app/server.js",
-  "from": "  return `${groupsOf(ip).slice(0, 4).join(':')}::/64`;",
-  "to": "  return ip;"
- },
- {
-  "name": "an IPv6 network written two ways counted twice",
-  "file": "app/server.js",
-  "from": ".map((g) => g.replace(/^0+(?=.)/, ''))",
-  "to": ""
- },
- {
-  "name": "the wrong-code memory forgets the newest network first",
-  "file": "app/server.js",
-  "from": "wrong.delete(wrong.keys().next().value)",
-  "to": "wrong.delete([...wrong.keys()].at(-1))"
- },
- {
-  "name": "a 12-character team code is taken",
-  "file": "app/server.js",
-  "from": "const MIN_CODE_LENGTH = 20;",
-  "to": "const MIN_CODE_LENGTH = 12;"
- },
- {
-  "name": "a team may keep any number of notes",
-  "file": "app/server.js",
-  "from": "store.create(note, { max: MAX_NOTES })",
-  "to": "store.create(note, { max: Infinity })"
- },
- {
-  "name": "the table counts notes outside the transaction that adds them",
-  "file": "app/server.js",
-  "from": "            count(1, { expression: 'attribute_not_exists(#n) OR #n < :max', values: { ':max': { N: String(max) } } }),\n",
-  "to": ""
- },
- {
-  "name": "a delete leaves the note count as it was",
-  "file": "app/server.js",
-  "from": "            count(-1),\n",
-  "to": ""
- },
- {
-  "name": "a throttled or raced add reads as \"the team is full\"",
-  "file": "app/server.js",
-  "from": "if (refused(err)[1] === 'ConditionalCheckFailed') return false;",
-  "to": "if (refused(err).length) return false;"
- },
- {
-  "name": "a throttled or raced delete reads as \"already gone\"",
-  "file": "app/server.js",
-  "from": "if (refused(err)[0] === 'ConditionalCheckFailed') return false;",
-  "to": "if (refused(err).length) return false;"
- },
- {
-  "name": "a full team gets a server error instead of what to do",
-  "file": "app/server.js",
-  "from": "if (!added) throw new Refusal(409,",
-  "to": "if (!added) throw new Error("
- },
- {
-  "name": "the notes list sends every note at once",
-  "file": "app/server.js",
-  "from": "store.list(PAGE_SIZE, { after, consistent: false })",
-  "to": "store.list(MAX_NOTES, { after, consistent: false })"
- },
- {
-  "name": "the notes list reads at full cost",
-  "file": "app/server.js",
-  "from": "store.list(PAGE_SIZE, { after, consistent: false })",
-  "to": "store.list(PAGE_SIZE, { after })"
- },
- {
-  "name": "the notes list never says where the next page starts",
-  "file": "app/server.js",
-  "from": "return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });",
-  "to": "return json(200, { notes: notes.map(shown), next: null });"
- },
- {
-  "name": "the page sent uncompressed in size",
-  "file": "app/server.js",
-  "from": "zlib.gzipSync(body, { level: 9 })",
-  "to": "zlib.gzipSync(body, { level: 0 })"
- },
- {
-  "name": "half an emoji kept, which JSON sends as six bytes",
-  "file": "app/server.js",
-  "from": "const clean = (text) => text.toWellFormed()",
-  "to": "const clean = (text) => text"
- },
- {
-  "name": "the cost estimate leaves out DynamoDB's own bytes for each note",
-  "file": "deploy/cost.mjs",
-  "from": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 200;",
-  "to": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 100;"
- },
- {
-  "name": "the cost estimate leaves out the data sent to the internet",
-  "file": "deploy/cost.mjs",
-  "from": "    dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),\n",
-  "to": ""
- },
- {
-  "name": "the cost estimate leaves out the full table",
-  "file": "deploy/cost.mjs",
-  "from": "const filledGb = limits.MAX_NOTES * ITEM_BYTES / GB;",
-  "to": "const filledGb = 0;"
- },
- {
-  "name": "the page reads only its first page of notes",
-  "file": "app/page/notes.js",
-  "from": "} while (next && notes.length < MAX_SHOWN);",
-  "to": "} while (false);"
- },
- {
-  "name": "the page reads every note there is",
-  "file": "app/page/notes.js",
-  "from": "const MAX_SHOWN = 500;",
-  "to": "const MAX_SHOWN = Infinity;"
- },
- {
-  "name": "the 30-second refresh reads every page again",
-  "file": "app/page/notes.js",
-  "from": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();",
-  "to": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });"
- },
- {
-  "name": "AWS's own busy answer reads as \"something went wrong\"",
-  "file": "app/page/notes.js",
-  "from": "(busy ? BUSY : 'Something went wrong. Try again.')",
-  "to": "'Something went wrong. Try again.'"
- },
- {
-  "name": "the page looks again every 5 seconds forever when the notes are out of reach",
-  "file": "app/page/notes.js",
-  "from": "Math.min(waitMs * 2, 60_000)",
-  "to": "waitMs"
- },
- {
-  "name": "the page asks for the code when the notes are only busy",
-  "file": "app/page/notes.js",
-  "from": "if (err.status === 401) return showSignIn();",
-  "to": "return showSignIn();"
- },
- {
-  "name": "every network shares one wrong-code count, so a trickle from anywhere keeps the team out",
-  "file": "app/server.js",
-  "from": "function networkOf(ip) {\n",
-  "to": "function networkOf(ip) {\n  return 'every network';\n"
- },
- {
-  "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
-  "file": "app/server.js",
-  "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
-  "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
- },
- {
-  "name": "export: the fence is three backticks, whatever runs of them the note holds",
-  "file": "app/server.js",
-  "from": "  const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
-  "to": "  const fence = '```';"
- },
- {
-  "name": "export: an author's name goes in unescaped",
-  "file": "app/server.js",
-  "from": "n.author ? plainMarkdown(n.author) : 'No name'",
-  "to": "n.author || 'No name'"
- },
- {
-  "name": "the Terraform module takes any secret ARN, a wildcard included",
-  "file": "deploy/nuon/terraform/variables.tf",
-  "from": "secret:[A-Za-z0-9/_+=.@-]+$",
-  "to": "secret:.+$"
- },
- {
-  "name": "the local server dies on a request it cannot read",
-  "file": "app/local.mjs",
-  "from": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n      } catch {\n        // A request Node takes but no URL parser reads (a path of \"//\", say) is answered, and the server keeps its notes.\n        out = { statusCode: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Bad request' };\n      }",
-  "to": "      const out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});"
- },
- {
-  "name": "the no-throttle ceiling leaves out what API Gateway bills",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"usd_per_month\": 578526.22",
-  "to": "\"usd_per_month\": 52926.22"
- },
- {
-  "name": "the ceiling does not say the throttle it assumes",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": ", \"usd_per_month\": 574.69, \"with\": \"with the throttle at 3 requests a second\" }",
-  "to": ", \"usd_per_month\": 574.69 }"
- },
- {
-  "name": "the AWS admin's own steps speak of the AWS admin as someone else",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"body\": \"You create one CloudFormation stack,",
-  "to": "\"body\": \"Your AWS admin creates one CloudFormation stack,"
- },
- {
-  "name": "the sign-in hint sends the AWS admin to the AWS admin",
-  "file": "app/page/index.html",
-  "from": "No code? Your AWS admin can send an invite link, or find the code in AWS Secrets Manager.",
-  "to": "No code? Ask your AWS admin for an invite link."
- },
- {
-  "name": "sham: a comment beside the HTTP methods a log line names",
-  "harmless": true,
-  "file": "app/server.js",
-  "from": "// The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line.",
-  "to": "// (sham) The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line."
- },
- {
-  "name": "the session key holds only the code, so a stranger can make cookies for a guessed code",
-  "file": "app/server.js",
-  "from": "`shared-notes session|${secretVersion}|${teamcode}`",
-  "to": "`shared-notes session|${teamcode}`"
- },
- {
-  "name": "the team-code reader takes no version from Secrets Manager",
-  "file": "app/server.js",
-  "from": "return { code: out.SecretString ?? '', version: out.VersionId ?? '' };",
-  "to": "return { code: out.SecretString ?? '', version: '' };"
- },
- {
-  "name": "a new version of the secret keeps the old sessions",
-  "file": "app/server.js",
-  "from": "secretVersion = given && read.version ? String(read.version) : ownVersion;",
-  "to": "secretVersion = ownVersion;"
- },
- {
-  "name": "an IPv6 site is not counted, so one site multiplies its guesses by its networks",
-  "file": "app/server.js",
-  "from": "const counted = [networkOf(ip), siteOf(ip)].filter(Boolean);",
-  "to": "const counted = [networkOf(ip)];"
- },
- {
-  "name": "a site's count uses one network's limit",
-  "file": "app/server.js",
-  "from": "(key.endsWith('/48') ? WRONG_CODES_SITE : WRONG_CODES)",
-  "to": "WRONG_CODES"
- },
- {
-  "name": "an export note always takes a backtick fence, so 4,000 backticks triple its size",
-  "file": "app/server.js",
-  "from": "const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
-  "to": "const fence = '`'.repeat(ticks);"
- },
- {
-  "name": "a tilde fence ignores the tildes in the note",
-  "file": "app/server.js",
-  "from": "const [ticks, tildes] = [longest(/`+/g), longest(/~+/g)];",
-  "to": "const [ticks, tildes] = [longest(/`+/g), 3];"
- },
- {
-  "name": "a log line names any HTTP method, however long",
-  "file": "app/server.js",
-  "from": "method: METHODS.has(request.method) ? request.method : 'OTHER',",
-  "to": "method: request.method,"
- },
- {
-  "name": "the no-throttle choice says nothing of the customer's other functions",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": " and can slow your other Lambda functions too.",
-  "to": "."
- },
- {
-  "name": "the CloudFormation cost step leaves out what its ceilings do not count",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": " Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes.",
-  "to": ""
- },
- {
-  "name": "the Nuon removal says nothing of the table's backup",
-  "file": "tofu/onboarding.nuon.json",
-  "from": ", and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too",
-  "to": ""
- },
- {
-  "name": "the launch step promises progress the page rarely shows",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "Check the box about IAM resources with custom names, then choose Create stack.\"",
-  "to": "Check the box about IAM resources with custom names, then choose Create stack. This page shows the progress.\""
- },
- {
-  "name": "the update steps leave out the IAM box AWS refuses an update without",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": " Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.",
-  "to": ""
- },
- {
-  "name": "the console button says it updates the stack, which it only opens",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "\"label\": \"Open the stack in AWS\"",
-  "to": "\"label\": \"Update the stack in AWS\""
- },
- {
-  "name": "the rate's help still sends a new account to 0",
-  "file": "tofu/onboarding.cloudformation.json",
-  "from": "A team of 20 sends under one a second.",
-  "to": "A new AWS account refuses it: choose 0 there."
- },
- {
-  "name": "the Nuon text says the vendor reads the notes",
-  "file": "tofu/onboarding.nuon.json",
-  "from": "could read it and your notes.",
-  "to": "could read it, as they read your notes."
- },
- {
-  "name": "the throttle's burst left out",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
-  "to": ""
- },
- {
-  "name": "no throttle set as a throttle of 0, which turns requests away",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
-  "to": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), 0] },"
- },
- {
-  "name": "reserved concurrency comes back, which a new account refuses",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "          Timeout: TIMEOUT_SECONDS,\n",
-  "to": "          Timeout: TIMEOUT_SECONDS,\n          ReservedConcurrentExecutions: 3,\n"
- },
- {
-  "name": "anyone may call the function, not only the API",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "Principal: 'apigateway.amazonaws.com',",
-  "to": "Principal: '*',"
- },
- {
-  "name": "API Gateway may call the function for any API, in any account",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "          SourceArn: sub('arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*'),\n",
-  "to": ""
- },
- {
-  "name": "the API sends the older payload format, which the app does not read",
-  "file": "deploy/cloudformation/template.mjs",
-  "from": "PayloadFormatVersion: '2.0'",
-  "to": "PayloadFormatVersion: '1.0'"
- },
- {
-  "name": "the session cookie sent as a Set-Cookie header, where API Gateway takes one string",
-  "file": "app/server.js",
-  "from": "        ...out.headers,\n      },\n      ...(out.cookies ? { cookies: out.cookies } : {}),\n",
-  "to": "        ...out.headers,\n        ...(out.cookies ? { 'Set-Cookie': out.cookies } : {}),\n      },\n"
- },
- {
-  "name": "an answer without isBase64Encoded",
-  "file": "app/server.js",
-  "from": "      isBase64Encoded: Boolean(out.base64),\n",
-  "to": "      ...(out.base64 ? { isBase64Encoded: true } : {}),\n"
- },
- {
-  "name": "a cookies item that holds two cookies is read as one",
-  "file": "app/server.js",
-  "from": ".flatMap((c) => String(c).split(/[;,]/));",
-  "to": ".flatMap((c) => String(c).split(';'));"
- },
- {
-  "name": "with no Host header every change is refused",
-  "file": "app/server.js",
-  "from": "(h.host ?? event?.requestContext?.domainName)",
-  "to": "h.host"
- },
- {
-  "name": "the ceiling counts each request once, not as the largest API Gateway takes",
-  "file": "deploy/cost.mjs",
-  "from": "export const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);",
-  "to": "export const API_STEPS_PER_REQUEST = 1;"
- },
- {
-  "name": "the throttled ceiling counts one run for each request a second, not each request's whole timeout",
-  "file": "deploy/cost.mjs",
-  "from": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate * TIMEOUT_SECONDS, apiPerSecond: rate });",
-  "to": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate, apiPerSecond: rate });"
- },
- {
-  "name": "with no throttle, the API is billed only for what Lambda answers",
-  "file": "deploy/cost.mjs",
-  "from": "atOnce, apiPerSecond: API_ACCOUNT_PER_SECOND });",
-  "to": "atOnce, apiPerSecond: Math.min(10 * atOnce, API_ACCOUNT_PER_SECOND) });"
- },
- {
-  "name": "the typical month leaves out API Gateway",
-  "file": "deploy/cost.mjs",
-  "from": "    ...(api ? [{ part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests }] : []),\n",
-  "to": ""
- }
+  {
+    "name": "sham: a comment in the server (harmless)",
+    "file": "app/server.js",
+    "from": "/** The body's fields, each of the type given, and nothing else; with `all`, each one must be there. */",
+    "to": "/** The body's fields, each of the type given, and nothing else; with `all`, each one is required. */",
+    "harmless": true
+  },
+  {
+    "name": "sham: a comment in the template (harmless)",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "// Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs.",
+    "to": "// Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs (email codes and passkeys).",
+    "harmless": true
+  },
+  {
+    "name": "routes skip the sign-in check",
+    "file": "app/server.js",
+    "from": "if (route.opts.auth && !(await signedIn(request)))",
+    "to": "if (false && route.opts.auth && !(await signedIn(request)))"
+  },
+  {
+    "name": "export open without sign-in",
+    "file": "app/server.js",
+    "from": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }, { auth: true }],",
+    "to": "next: more && notes.length ? notes[notes.length - 1].id : null,\n      });\n    }],"
+  },
+  {
+    "name": "Sec-Fetch-Site ignored",
+    "file": "app/server.js",
+    "from": "if (site && site !== 'same-origin') throw",
+    "to": "if (false) throw"
+  },
+  {
+    "name": "Origin ignored",
+    "file": "app/server.js",
+    "from": "if (host !== (h.host ?? event?.requestContext?.domainName)) throw",
+    "to": "if (false) throw"
+  },
+  {
+    "name": "no body size limit",
+    "file": "app/server.js",
+    "from": "if (Buffer.byteLength(text) > MAX_BODY_BYTES)",
+    "to": "if (false)"
+  },
+  {
+    "name": "no note length limit",
+    "file": "app/server.js",
+    "from": "if ([...value].length > MAX_TEXT)",
+    "to": "if (false)"
+  },
+  {
+    "name": "no name length limit",
+    "file": "app/server.js",
+    "from": "if ([...value].length > MAX_AUTHOR)",
+    "to": "if (false)"
+  },
+  {
+    "name": "unknown fields accepted",
+    "file": "app/server.js",
+    "from": "if (!Object.hasOwn(types, key)) throw new Refusal(400, `Unknown field: ${key.slice(0, 40)}.`);",
+    "to": ""
+  },
+  {
+    "name": "field types not checked",
+    "file": "app/server.js",
+    "from": "if (typeof value !== types[key]) throw new Refusal(400, `${key} must be a ${types[key]}.`);",
+    "to": ""
+  },
+  {
+    "name": "control characters kept",
+    "file": "app/server.js",
+    "from": ".replace(/[\\u0000-\\u0008\\u000b-\\u001f\\u007f]/g, '')",
+    "to": ""
+  },
+  {
+    "name": "CSP allows inline script",
+    "file": "app/server.js",
+    "from": "`script-src ${hash(js)}`,",
+    "to": "\"script-src 'unsafe-inline'\","
+  },
+  {
+    "name": "CSP lets other sites frame the page",
+    "file": "app/server.js",
+    "from": "\"frame-ancestors 'none'\",",
+    "to": ""
+  },
+  {
+    "name": "nosniff dropped",
+    "file": "app/server.js",
+    "from": "'X-Content-Type-Options': 'nosniff',",
+    "to": ""
+  },
+  {
+    "name": "the log carries the request body",
+    "file": "app/server.js",
+    "from": "    log({\n      route: out.route,",
+    "to": "    log({\n      body: request.event?.body,\n      route: out.route,"
+  },
+  {
+    "name": "throttling answered as a server error",
+    "file": "app/server.js",
+    "from": "if (isThrottle(err)) return",
+    "to": "if (false) return"
+  },
+  {
+    "name": "an update can recreate a deleted note",
+    "file": "app/server.js",
+    "from": "          ConditionExpression: 'attribute_exists(sk)',",
+    "to": ""
+  },
+  {
+    "name": "a new note can overwrite another",
+    "file": "app/server.js",
+    "from": "ConditionExpression: 'attribute_not_exists(sk)',",
+    "to": ""
+  },
+  {
+    "name": "notes read eventually consistent",
+    "file": "app/server.js",
+    "from": "ConsistentRead: consistent,",
+    "to": "ConsistentRead: false,"
+  },
+  {
+    "name": "status reader without external id",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "              StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') },\n",
+    "to": ""
+  },
+  {
+    "name": "status reader reads every stack",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Resource: ref('AWS::StackId'),",
+    "to": "Resource: '*',"
+  },
+  {
+    "name": "status reader trusts the job role itself, which stops working once the role is made again",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Principal: { AWS: vendorAccount },",
+    "to": "Principal: { AWS: connectorRoleArn },"
+  },
+  {
+    "name": "status reader lets in any role or user of the vendor's account",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "              ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },\n",
+    "to": ""
+  },
+  {
+    "name": "status reader lets in any role name in the vendor's account",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },",
+    "to": "ArnLike: { 'aws:PrincipalArn': connectorRoleArn.replace(/role\\/.*$/, 'role/*') },"
+  },
+  {
+    "name": "status reader trusts an account other than the job role's",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "const vendorAccount = `arn:${role[1]}:iam::${role[2]}:root`;",
+    "to": "const vendorAccount = `arn:${role[1]}:iam::123456789012:root`;"
+  },
+  {
+    "name": "status reader may call DescribeStackResources, which the job never calls",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "                'cloudformation:DescribeStackEvents',\n",
+    "to": "                'cloudformation:DescribeStackEvents',\n                'cloudformation:DescribeStackResources',\n"
+  },
+  {
+    "name": "app may read any secret",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },",
+    "to": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },\n              { Sid: 'AnySecret', Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: '*' },"
+  },
+  {
+    "name": "table read cap raised",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "export const MAX_READS = 25;",
+    "to": "export const MAX_READS = 2500;"
+  },
+  {
+    "name": "no throttle: the API lets every request through",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "            ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+    "to": ""
+  },
+  {
+    "name": "template accepts a throttle of 100 a second",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "export const MAX_RATE = 10;",
+    "to": "export const MAX_RATE = 100;"
+  },
+  {
+    "name": "Lambda report lines logged",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "SystemLogLevel: 'WARN'",
+    "to": "SystemLogLevel: 'INFO'"
+  },
+  {
+    "name": "backups off",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "PointInTimeRecoveryEnabled: true",
+    "to": "PointInTimeRecoveryEnabled: false"
+  },
+  {
+    "name": "a release to a public bucket",
+    "file": "deploy/cloudformation/release.mjs",
+    "from": ".every((k) => block[k] === true)",
+    "to": ".some((k) => block[k] === true)"
+  },
+  {
+    "name": "a cheaper ceiling than the calculation",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"usd_per_month\": 562.47",
+    "to": "\"usd_per_month\": 500"
+  },
+  {
+    "name": "a Nuon ceiling that leaves out the installer",
+    "file": "tofu/onboarding.nuon.json",
+    "from": "\"usd_per_month\": 639.04",
+    "to": "\"usd_per_month\": 574.69"
+  },
+  {
+    "name": "reserved concurrency comes back in the Nuon module",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  timeout          = 10\n",
+    "to": "  timeout          = 10\n  reserved_concurrent_executions = 3\n"
+  },
+  {
+    "name": "the Nuon stage throttle stops reading the request setting",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "      throttling_rate_limit  = default_route_settings.value",
+    "to": "      throttling_rate_limit  = 3"
+  },
+  {
+    "name": "the Nuon launch asks the admin to raise the Lambda quota again",
+    "file": "tofu/onboarding.nuon.json",
+    "from": "check the boxes about IAM resources, then choose Create stack.",
+    "to": "check the boxes about IAM resources, ask AWS to raise the Lambda quota (Service Quotas, \"Concurrent executions\") above 102, then choose Create stack."
+  },
+  {
+    "name": "an update that resets a setting",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ",
+    "to": ""
+  },
+  {
+    "name": "a real-looking account in the onboarding file",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"123456789012\"",
+    "to": "\"210987654321\""
+  },
+  {
+    "name": "an onboarding file that names a template the repo does not have",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"template\": \"deploy/cloudformation/template.json\"",
+    "to": "\"template\": \"deploy/cloudformation/template-old.json\""
+  },
+  {
+    "name": "a brand color that is not the app's accent",
+    "file": "tofu/onboarding.nuon.json",
+    "from": "\"color\": \"#0f766e\"",
+    "to": "\"color\": \"#0f766f\""
+  },
+  {
+    "name": "pinning a note marks it edited (memory store)",
+    "file": "app/local.mjs",
+    "from": "Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});",
+    "to": "Object.assign(note, changes, { updated: at });"
+  },
+  {
+    "name": "pinning a note marks it edited (DynamoDB)",
+    "file": "app/server.js",
+    "from": "sets.push('#pinned = :pinned');",
+    "to": "sets.push('#pinned = :pinned'); names['#updated'] = 'updated'; values[':updated'] = { N: String(at) }; sets.push('#updated = :updated');"
+  },
+  {
+    "name": "editing a note leaves its edited time alone (DynamoDB)",
+    "file": "app/server.js",
+    "from": "sets.push('#text = :text', '#updated = :updated');",
+    "to": "sets.push('#text = :text');"
+  },
+  {
+    "name": "the release fingerprint hashes the file bytes",
+    "file": "deploy/cloudformation/release.mjs",
+    "from": ".update(JSON.stringify(sorted(JSON.parse(json))))",
+    "to": ".update(json)"
+  },
+  {
+    "name": "export reads at full cost",
+    "file": "app/server.js",
+    "from": "store.list(EXPORT_PAGE, { after, consistent: false })",
+    "to": "store.list(EXPORT_PAGE, { after })"
+  },
+  {
+    "name": "export takes any text as where to start",
+    "file": "app/server.js",
+    "from": "if (after !== null && !ID.test(after)) throw",
+    "to": "if (false) throw"
+  },
+  {
+    "name": "export repeats its heading on every page",
+    "file": "app/server.js",
+    "from": "markdown: `${after === null ? exportHeading({ team, at: now() }) : ''}",
+    "to": "markdown: `${exportHeading({ team, at: now() })}"
+  },
+  {
+    "name": "DynamoDB export starts at the top whatever page was asked for",
+    "file": "app/server.js",
+    "from": "let start = after ? key(after) : undefined;",
+    "to": "let start = undefined;"
+  },
+  {
+    "name": "the page saves only the first page of an export",
+    "file": "app/page/notes.js",
+    "from": "      } while (after);",
+    "to": "      } while (false);"
+  },
+  {
+    "name": "the page retries an answer that asks for a long wait",
+    "file": "app/page/notes.js",
+    "from": "&& wait <= 2 && attempt < tries - 1",
+    "to": "&& attempt < tries - 1"
+  },
+  {
+    "name": "the page leaves the Export button off after an export",
+    "file": "app/page/notes.js",
+    "from": "    } finally {\n      button.disabled = false;\n      button.textContent = 'Export';",
+    "to": "    } finally {\n      button.textContent = 'Export';"
+  },
+  {
+    "name": "the no-throttle choice says nothing of what a new account can cost",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "      \"with\": \"with no throttle in a new account\"\n",
+    "to": "      \"with\": \"with no throttle\"\n"
+  },
+  {
+    "name": "a team may keep any number of notes",
+    "file": "app/server.js",
+    "from": "store.create(note, { max: MAX_NOTES })",
+    "to": "store.create(note, { max: Infinity })"
+  },
+  {
+    "name": "the table counts notes outside the transaction that adds them",
+    "file": "app/server.js",
+    "from": "            count(1, { expression: 'attribute_not_exists(#n) OR #n < :max', values: { ':max': { N: String(max) } } }),\n",
+    "to": ""
+  },
+  {
+    "name": "a delete leaves the note count as it was",
+    "file": "app/server.js",
+    "from": "            count(-1),\n",
+    "to": ""
+  },
+  {
+    "name": "a throttled or raced add reads as \"the team is full\"",
+    "file": "app/server.js",
+    "from": "if (refused(err)[1] === 'ConditionalCheckFailed') return false;",
+    "to": "if (refused(err).length) return false;"
+  },
+  {
+    "name": "a throttled or raced delete reads as \"already gone\"",
+    "file": "app/server.js",
+    "from": "if (refused(err)[0] === 'ConditionalCheckFailed') return false;",
+    "to": "if (refused(err).length) return false;"
+  },
+  {
+    "name": "a full team gets a server error instead of what to do",
+    "file": "app/server.js",
+    "from": "if (!added) throw new Refusal(409,",
+    "to": "if (!added) throw new Error("
+  },
+  {
+    "name": "the notes list sends every note at once",
+    "file": "app/server.js",
+    "from": "store.list(PAGE_SIZE, { after, consistent: false })",
+    "to": "store.list(MAX_NOTES, { after, consistent: false })"
+  },
+  {
+    "name": "the notes list reads at full cost",
+    "file": "app/server.js",
+    "from": "store.list(PAGE_SIZE, { after, consistent: false })",
+    "to": "store.list(PAGE_SIZE, { after })"
+  },
+  {
+    "name": "the notes list never says where the next page starts",
+    "file": "app/server.js",
+    "from": "return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });",
+    "to": "return json(200, { notes: notes.map(shown), next: null });"
+  },
+  {
+    "name": "the page sent uncompressed in size",
+    "file": "app/server.js",
+    "from": "zlib.gzipSync(body, { level: 9 })",
+    "to": "zlib.gzipSync(body, { level: 0 })"
+  },
+  {
+    "name": "half an emoji kept, which JSON sends as six bytes",
+    "file": "app/server.js",
+    "from": "const clean = (text) => text.toWellFormed()",
+    "to": "const clean = (text) => text"
+  },
+  {
+    "name": "the cost estimate leaves out DynamoDB's own bytes for each note",
+    "file": "deploy/cost.mjs",
+    "from": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 200;",
+    "to": "export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 100;"
+  },
+  {
+    "name": "the cost estimate leaves out the data sent to the internet",
+    "file": "deploy/cost.mjs",
+    "from": "    dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),\n",
+    "to": ""
+  },
+  {
+    "name": "the cost estimate leaves out the full table",
+    "file": "deploy/cost.mjs",
+    "from": "limits.MAX_NOTES * ITEM_BYTES",
+    "to": "0 * ITEM_BYTES"
+  },
+  {
+    "name": "the page reads only its first page of notes",
+    "file": "app/page/notes.js",
+    "from": "} while (next && notes.length < MAX_SHOWN);",
+    "to": "} while (false);"
+  },
+  {
+    "name": "the page reads every note there is",
+    "file": "app/page/notes.js",
+    "from": "const MAX_SHOWN = 500;",
+    "to": "const MAX_SHOWN = Infinity;"
+  },
+  {
+    "name": "the 30-second refresh reads every page again",
+    "file": "app/page/notes.js",
+    "from": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();",
+    "to": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });"
+  },
+  {
+    "name": "AWS's own busy answer reads as \"something went wrong\"",
+    "file": "app/page/notes.js",
+    "from": "(busy ? BUSY : 'Something went wrong. Try again.')",
+    "to": "'Something went wrong. Try again.'"
+  },
+  {
+    "name": "the page looks again every 5 seconds forever when the notes are out of reach",
+    "file": "app/page/notes.js",
+    "from": "Math.min(waitMs * 2, 60_000)",
+    "to": "waitMs"
+  },
+  {
+    "name": "the page asks for the code when the notes are only busy",
+    "file": "app/page/notes.js",
+    "from": "if (err.status === 401) return; // api() has asked for the email already",
+    "to": "if (err.status === 401) return showSignIn();"
+  },
+  {
+    "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
+    "file": "app/server.js",
+    "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+    "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
+  },
+  {
+    "name": "export: the fence is three backticks, whatever runs of them the note holds",
+    "file": "app/server.js",
+    "from": "  const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
+    "to": "  const fence = '```';"
+  },
+  {
+    "name": "export: an author's name goes in unescaped",
+    "file": "app/server.js",
+    "from": "n.author ? plainMarkdown(n.author) : 'No name'",
+    "to": "n.author || 'No name'"
+  },
+  {
+    "name": "the Terraform module takes any secret ARN, a wildcard included",
+    "file": "deploy/nuon/terraform/variables.tf",
+    "from": "secret:[A-Za-z0-9/_+=.@-]+$",
+    "to": "secret:.+$"
+  },
+  {
+    "name": "the local server dies on a request it cannot read",
+    "file": "app/local.mjs",
+    "from": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n      } catch {",
+    "to": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n        throw new Error(\"the server stopped\");\n      } catch {"
+  },
+  {
+    "name": "the no-throttle ceiling leaves out what API Gateway bills",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"usd_per_month\": 526442.26",
+    "to": "\"usd_per_month\": 526445.71"
+  },
+  {
+    "name": "the ceiling does not say the throttle it assumes",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"with\": \"with the throttle at 3 requests a second\"",
+    "to": "\"with\": \"with a throttle\""
+  },
+  {
+    "name": "the AWS admin's own steps speak of the AWS admin as someone else",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"body\": \"You create one CloudFormation stack,",
+    "to": "\"body\": \"Your AWS admin creates one CloudFormation stack,"
+  },
+  {
+    "name": "the sign-in hint sends the AWS admin to the AWS admin",
+    "file": "app/page/index.html",
+    "from": "Not added yet? Whoever set up Shared notes in your AWS account adds people in Amazon Cognito.",
+    "to": "Not added yet? Your AWS admin adds people in Amazon Cognito."
+  },
+  {
+    "name": "an export note always takes a backtick fence, so 4,000 backticks triple its size",
+    "file": "app/server.js",
+    "from": "const fence = ticks <= tildes ? '`'.repeat(ticks) : '~'.repeat(tildes);",
+    "to": "const fence = '`'.repeat(ticks);"
+  },
+  {
+    "name": "a tilde fence ignores the tildes in the note",
+    "file": "app/server.js",
+    "from": "const [ticks, tildes] = [longest(/`+/g), longest(/~+/g)];",
+    "to": "const [ticks, tildes] = [longest(/`+/g), 3];"
+  },
+  {
+    "name": "a log line names any HTTP method, however long",
+    "file": "app/server.js",
+    "from": "method: METHODS.has(request.method) ? request.method : 'OTHER',",
+    "to": "method: request.method,"
+  },
+  {
+    "name": "the no-throttle choice says nothing of the customer's other functions",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "and can slow your other Lambda functions too.",
+    "to": "and keeps working."
+  },
+  {
+    "name": "the CloudFormation cost step leaves out what its ceilings do not count",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": " Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes.",
+    "to": ""
+  },
+  {
+    "name": "the Nuon removal says nothing of the table's backup",
+    "file": "tofu/onboarding.nuon.json",
+    "from": ", and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too",
+    "to": ""
+  },
+  {
+    "name": "the launch step promises progress the page rarely shows",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "then choose Create stack. AWS then emails that address a link to confirm it for Amazon SES: open it, or no sign-in code can be sent.",
+    "to": "then choose Create stack. This page shows the progress."
+  },
+  {
+    "name": "the update steps leave out the IAM box AWS refuses an update without",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": " Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.",
+    "to": ""
+  },
+  {
+    "name": "the console button says it updates the stack, which it only opens",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "\"label\": \"Open the stack in AWS\"",
+    "to": "\"label\": \"Update the stack in AWS\""
+  },
+  {
+    "name": "the rate's help still sends a new account to 0",
+    "file": "tofu/onboarding.cloudformation.json",
+    "from": "A team of 20 sends under one a second.",
+    "to": "A new AWS account refuses it: choose 0 there."
+  },
+  {
+    "name": "the Nuon text says the vendor reads the notes",
+    "file": "tofu/onboarding.nuon.json",
+    "from": "could read it and your notes.",
+    "to": "could read it, as they read your notes."
+  },
+  {
+    "name": "the throttle's burst left out",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "            ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
+    "to": ""
+  },
+  {
+    "name": "no throttle set as a throttle of 0, which turns requests away",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
+    "to": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), 0] },"
+  },
+  {
+    "name": "reserved concurrency comes back, which a new account refuses",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "          Timeout: TIMEOUT_SECONDS,\n",
+    "to": "          Timeout: TIMEOUT_SECONDS,\n          ReservedConcurrentExecutions: 3,\n"
+  },
+  {
+    "name": "anyone may call the function, not only the API",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Principal: 'apigateway.amazonaws.com',",
+    "to": "Principal: '*',"
+  },
+  {
+    "name": "API Gateway may call the function for any API, in any account",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "          SourceArn: sub('arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*'),\n",
+    "to": ""
+  },
+  {
+    "name": "the API sends the older payload format, which the app does not read",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "PayloadFormatVersion: '2.0'",
+    "to": "PayloadFormatVersion: '1.0'"
+  },
+  {
+    "name": "an answer without isBase64Encoded",
+    "file": "app/server.js",
+    "from": "      isBase64Encoded: Boolean(out.base64),\n",
+    "to": "      ...(out.base64 ? { isBase64Encoded: true } : {}),\n"
+  },
+  {
+    "name": "with no Host header every change is refused",
+    "file": "app/server.js",
+    "from": "(h.host ?? event?.requestContext?.domainName)",
+    "to": "h.host"
+  },
+  {
+    "name": "the ceiling counts each request once, not as the largest API Gateway takes",
+    "file": "deploy/cost.mjs",
+    "from": "export const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);",
+    "to": "export const API_STEPS_PER_REQUEST = 1;"
+  },
+  {
+    "name": "the throttled ceiling counts one run for each request a second, not each request's whole timeout",
+    "file": "deploy/cost.mjs",
+    "from": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate * TIMEOUT_SECONDS, apiPerSecond: rate });",
+    "to": "export const throttled = (rate) => ({ perSecond: rate, atOnce: rate, apiPerSecond: rate });"
+  },
+  {
+    "name": "with no throttle, the API is billed only for what Lambda answers",
+    "file": "deploy/cost.mjs",
+    "from": "atOnce, apiPerSecond: API_ACCOUNT_PER_SECOND });",
+    "to": "atOnce, apiPerSecond: Math.min(10 * atOnce, API_ACCOUNT_PER_SECOND) });"
+  },
+  {
+    "name": "the typical month leaves out API Gateway",
+    "file": "deploy/cost.mjs",
+    "from": "    { part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests },\n",
+    "to": ""
+  },
+  {
+    "name": "the notes open without any access token",
+    "file": "app/server.js",
+    "from": "return Boolean(m && await verify(m[1], request.trace));",
+    "to": "return Boolean(m || await verify(m[1] ?? '', request.trace));"
+  },
+  {
+    "name": "the Authorization header is never read",
+    "file": "app/server.js",
+    "from": "/^Bearer (\\S+)$/.exec(String(request.event?.headers?.authorization ?? ''))",
+    "to": "/^Bearer (\\S+)$/.exec(String(request.event?.headers?.['x-token'] ?? ''))"
+  },
+  {
+    "name": "a token from another pool is taken",
+    "file": "app/server.js",
+    "from": "claims.iss === issuer && ",
+    "to": ""
+  },
+  {
+    "name": "a token made for another app client is taken",
+    "file": "app/server.js",
+    "from": " === clientId ? claims : null;",
+    "to": " !== undefined ? claims : null;"
+  },
+  {
+    "name": "an ID token is taken as an access token",
+    "file": "app/server.js",
+    "from": "claims.token_use === 'access' && ",
+    "to": "claims.token_use !== undefined && "
+  },
+  {
+    "name": "an expired access token is taken",
+    "file": "app/server.js",
+    "from": "claims.exp > at",
+    "to": "claims.exp > at - 86_400 * 365"
+  },
+  {
+    "name": "a token that says it was made in the future is taken",
+    "file": "app/server.js",
+    "from": "claims.iat <= at + CLOCK_SKEW_S",
+    "to": "claims.iat <= at + 86_400 * 365"
+  },
+  {
+    "name": "the token's signature is not checked",
+    "file": "app/server.js",
+    "from": "return signed && fresh && ",
+    "to": "return fresh && "
+  },
+  {
+    "name": "a token is read with any key, whatever its kid",
+    "file": "app/server.js",
+    "from": "const key = await keyFor(header.kid, trace);",
+    "to": "const key = (await keyFor(header.kid, trace)) ?? [...known.values()][0] ?? null;"
+  },
+  {
+    "name": "a token may name any signing algorithm",
+    "file": "app/server.js",
+    "from": "header?.alg !== 'RS256'",
+    "to": "!header?.alg"
+  },
+  {
+    "name": "the pool's keys are read again for every request",
+    "file": "app/server.js",
+    "from": "now() - readAt >= KEYS_REREAD_MS",
+    "to": "true"
+  },
+  {
+    "name": "an address may ask for any number of codes a day",
+    "file": "app/server.js",
+    "from": "if (!await timed(r.trace, 'dynamodb', () => store.countCode(key, { day, max: CODES_PER_DAY }))) {",
+    "to": "if (false) {"
+  },
+  {
+    "name": "a code that never went out is still counted",
+    "file": "app/server.js",
+    "from": "await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));",
+    "to": ""
+  },
+  {
+    "name": "a wrong code is answered as a signed-in session",
+    "file": "app/server.js",
+    "from": "if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE);",
+    "to": "if (err?.name === 'CodeMismatchException') return json(200, { ...session(), tokens: { access: 'x', refresh: 'y', expiresIn: 3600 } });"
+  },
+  {
+    "name": "an expired code is answered as a signed-in session",
+    "file": "app/server.js",
+    "from": "if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) throw new Refusal(401, OLD_CODE);",
+    "to": "if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) return json(200, { ...session(), tokens: { access: 'x', refresh: 'y', expiresIn: 3600 } });"
+  },
+  {
+    "name": "a colleague not invited is told to try a code anyway",
+    "file": "app/server.js",
+    "from": "if (['NotAuthorizedException', 'UserNotFoundException', 'UserNotConfirmedException', 'NoEmailCode'].includes(err?.name)) throw new Refusal(403, NOT_INVITED);",
+    "to": ""
+  },
+  {
+    "name": "an email address is taken as it comes, spaces and all",
+    "file": "app/server.js",
+    "from": "const address = value.trim().toLowerCase();",
+    "to": "const address = value;"
+  },
+  {
+    "name": "a code may be any text",
+    "file": "app/server.js",
+    "from": "if (!/^[0-9]{6,8}$/.test(code)) throw",
+    "to": "if (!code) throw"
+  },
+  {
+    "name": "a sign-in step may be left out of the answer",
+    "file": "app/server.js",
+    "from": "return json(200, { challenge: packChallenge(started), to: started.to ?? null });",
+    "to": "return json(200, { to: started.to ?? null });"
+  },
+  {
+    "name": "the Cognito session and user are handed to the page as they are",
+    "file": "app/server.js",
+    "from": "return json(200, { challenge: packChallenge(started), to: started.to ?? null });",
+    "to": "return json(200, { challenge: packChallenge(started), to: started.to ?? null, session: started.session, username: started.username });"
+  },
+  {
+    "name": "the tokens come back outside the session answer",
+    "file": "app/server.js",
+    "from": "return json(200, { ...session(), tokens: { access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn } });",
+    "to": "return json(200, { ...session(), access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn });"
+  },
+  {
+    "name": "a sign-in Cognito sends no email code for goes ahead anyway",
+    "file": "app/server.js",
+    "from": "if (out.ChallengeName !== 'EMAIL_OTP' || !out.Session) throw",
+    "to": "if (!out.Session) throw"
+  },
+  {
+    "name": "a sign-in step that cannot be read is sent to Cognito",
+    "file": "app/server.js",
+    "from": "if (!step) throw new Refusal(401, OLD_CODE);",
+    "to": ""
+  },
+  {
+    "name": "the log carries the email address",
+    "file": "app/server.js",
+    "from": "detail: scrub(String(out.failure.message)).slice(0, 300)",
+    "to": "detail: String(out.failure.message).slice(0, 300)"
+  },
+  {
+    "name": "the log carries the sign-in code",
+    "file": "app/server.js",
+    "from": ".replace(/\\d{4,}/g, '<digits>')",
+    "to": ""
+  },
+  {
+    "name": "signing out leaves the refresh token working",
+    "file": "app/server.js",
+    "from": "await timed(r.trace, 'cognito', () => cognito.revoke(refresh));",
+    "to": ""
+  },
+  {
+    "name": "a sign-out Cognito already knows is a server error",
+    "file": "app/server.js",
+    "from": "if (!['UnauthorizedException', 'UnsupportedTokenTypeException', 'InvalidParameterException'].includes(err?.name)) throw err;",
+    "to": "throw err;"
+  },
+  {
+    "name": "the user pool is on the free plan, which cannot sign in by code",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "UserPoolTier: 'ESSENTIALS',",
+    "to": "UserPoolTier: 'LITE',"
+  },
+  {
+    "name": "sign-in by emailed code is switched off",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },",
+    "to": "Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'WEB_AUTHN'] } },"
+  },
+  {
+    "name": "passkeys switch the password out, which choice-based sign-in keeps",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN']",
+    "to": "AllowedFirstAuthFactors: ['EMAIL_OTP', 'WEB_AUTHN']"
+  },
+  {
+    "name": "anyone may sign themselves up",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },",
+    "to": "AdminCreateUserConfig: { AllowAdminCreateUserOnly: false },"
+  },
+  {
+    "name": "the passkeys' relying party is not the sign-in domain",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "WebAuthnRelyingPartyID: SIGN_IN_HOST,",
+    "to": "WebAuthnRelyingPartyID: 'example.com',"
+  },
+  {
+    "name": "managed login comes back as the old hosted pages",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "ManagedLoginVersion: 2",
+    "to": "ManagedLoginVersion: 1"
+  },
+  {
+    "name": "the app client keeps a secret the function has nowhere to put",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "GenerateSecret: false,",
+    "to": "GenerateSecret: true,"
+  },
+  {
+    "name": "the app client lets Cognito say who exists",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "PreventUserExistenceErrors: 'ENABLED',",
+    "to": "PreventUserExistenceErrors: 'LEGACY',"
+  },
+  {
+    "name": "a signed-out refresh token keeps working, because it is not revoked",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "EnableTokenRevocation: true,",
+    "to": "EnableTokenRevocation: false,"
+  },
+  {
+    "name": "a sign-in is held open past what the app allows",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "AuthSessionValidity: SIGN_IN_MINUTES,",
+    "to": "AuthSessionValidity: 15,"
+  },
+  {
+    "name": "the access token lives a day",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "AccessTokenValidity: ACCESS_MINUTES,",
+    "to": "AccessTokenValidity: 24,"
+  },
+  {
+    "name": "the page must ask for a new code every day",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "RefreshTokenValidity: REFRESH_DAYS,",
+    "to": "RefreshTokenValidity: 1,"
+  },
+  {
+    "name": "the IT admin is made without a confirmed email",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "{ Name: 'email_verified', Value: 'true' }",
+    "to": "{ Name: 'email_verified', Value: 'false' }"
+  },
+  {
+    "name": "Cognito emails the IT admin an invitation to set a password",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "MessageAction: 'SUPPRESS',",
+    "to": "MessageAction: 'RESEND',"
+  },
+  {
+    "name": "the IT admin is made with a password",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "          MessageAction: 'SUPPRESS',",
+    "to": "          MessageAction: 'SUPPRESS',\n          TemporaryPassword: 'Sample-temporary-password-1!',"
+  },
+  {
+    "name": "no sender for the codes, so SES sends nothing",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "SenderIdentity: {",
+    "to": "UnusedSenderIdentity: {"
+  },
+  {
+    "name": "Cognito's own sender sends the codes, which it cannot do",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "EmailSendingAccount: 'DEVELOPER',",
+    "to": "EmailSendingAccount: 'COGNITO_DEFAULT',"
+  },
+  {
+    "name": "the codes come from nobody",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "From: sub('Shared notes <${AdminEmail}>'),",
+    "to": ""
+  },
+  {
+    "name": "AdminEmail has a default, so AWS never asks",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "        MaxLength: 254,\n        AllowedPattern: ADMIN_EMAIL_PATTERN,",
+    "to": "        Default: 'it-admin@example.com',\n        MaxLength: 254,\n        AllowedPattern: ADMIN_EMAIL_PATTERN,"
+  },
+  {
+    "name": "AdminEmail takes anything",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "export const ADMIN_EMAIL_PATTERN = \"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\\\.[A-Za-z]{2,24}$\";",
+    "to": "export const ADMIN_EMAIL_PATTERN = \"^.+$\";"
+  },
+  {
+    "name": "the pool reads the address from somewhere else than AdminEmail",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Username: ref('AdminEmail'),",
+    "to": "Username: sub('admin@${AWS::StackName}.example'),"
+  },
+  {
+    "name": "the app may read every secret, which it no longer needs",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },",
+    "to": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },\n              { Sid: 'AnySecret', Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: '*' },"
+  },
+  {
+    "name": "the app cannot read the sign-in step it is given",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "USER_POOL_ID: ref('StaffUserPool'),",
+    "to": "USER_POOL_ID: ref('StaffSignInDomain'),"
+  },
+  {
+    "name": "the page keeps the sign-in code with its tokens",
+    "file": "app/page/notes.js",
+    "from": "keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000 });",
+    "to": "keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000, code });"
+  },
+  {
+    "name": "the page sends no access token with a request",
+    "file": "app/page/notes.js",
+    "from": "...(signed && state.tokens ? { Authorization: `Bearer ${state.tokens.access}` } : {}),",
+    "to": ""
+  },
+  {
+    "name": "the page never renews an access token",
+    "file": "app/page/notes.js",
+    "from": "if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true });",
+    "to": ""
+  },
+  {
+    "name": "the page keeps the tokens in the address",
+    "file": "app/page/notes.js",
+    "from": "    try { localStorage.setItem(SIGN_IN_KEY, JSON.stringify(tokens)); } catch { /* storage off: kept for this page only */ }",
+    "to": "    try { location.hash = new URLSearchParams(tokens).toString(); } catch { /* storage off */ }"
+  },
+  {
+    "name": "signing out keeps the tokens in this browser",
+    "file": "app/page/notes.js",
+    "from": "    forget();\n    state.notes = [];\n    showSignIn();",
+    "to": "    state.notes = [];\n    showSignIn();"
+  },
+  {
+    "name": "a wrong code stays in the field",
+    "file": "app/page/notes.js",
+    "from": "      $('input', form).value = '';\n      btn.disabled = false;",
+    "to": "      btn.disabled = false;"
+  }
 ]

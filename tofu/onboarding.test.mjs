@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { createRequire } from 'node:module';
 import { DEFAULT_RATE, MAX_RATE, template } from '../deploy/cloudformation/template.mjs';
 import { mostPerMonth, nuonFixed, PRICES, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
 
@@ -19,8 +20,10 @@ test('each setting is a template parameter, with the same default and only value
   for (const f of step(cfn, 'settings').fields) {
     const p = params[f.param];
     assert.ok(p, `${f.param} is a template parameter`);
-    assert.equal(f.default, String(p.Default), `${f.param}'s default`);
-    if (f.pattern) assert.equal(f.pattern, p.AllowedPattern, `${f.param}'s pattern`);
+    assert.equal(f.default, String(p.Default ?? ''), `${f.param}'s default`);
+    // The template's own pattern, or that one with a blank allowed in front of it for a field the AWS admin must fill.
+    if (f.pattern) assert.ok([p.AllowedPattern, `^$|${p.AllowedPattern}`].includes(f.pattern), `${f.param}'s pattern`);
+    assert.ok(new RegExp(f.pattern, 'u').test(f.default), `${f.param}'s default fits its pattern`);
     for (const choice of f.choices ?? []) {
       assert.ok(Number(choice) >= p.MinValue && Number(choice) <= p.MaxValue, `${f.param} accepts ${choice}`);
     }
@@ -41,6 +44,33 @@ test('the request setting is asked as a rate, as the API\'s throttle is one: req
   assert.ok(rate.help.includes(`A team of ${TYPICAL.people} sends under one a second.`) && TYPICAL.people * (1000 / refreshMs) < 1, `${refreshMs} ms`);
 });
 
+test('the settings ask the AWS admin\'s email last, prefilled with nothing, and the page says who adds people', () => {
+  const fields = step(cfn, 'settings').fields;
+  assert.deepEqual(fields.map((f) => f.param), ['TeamName', 'MaxConcurrentRequests', 'AdminEmail'], 'the admin email comes after the notes settings');
+  const admin = fields.at(-1);
+  assert.deepEqual([admin.label, admin.default], ['Your email', '']);
+  assert.match(admin.help, /you sign in/i);
+  assert.match(admin.help, /AWS emails it a link to confirm it/, 'the SES confirmation email the stack makes AWS send');
+  assert.match(admin.help, /Use your work email\./);
+  // Nowhere but the team step does the page call the person "your AWS admin": the setup steps speak to them.
+  for (const s of cfn.steps.filter((x) => x.kind !== 'team')) for (const text of [s.body, ...(s.fields ?? []).map((x) => x.help)]) assert.ok(!/your AWS admin/i.test(text ?? ''), text);
+});
+
+test('the use step adds colleagues in the user pool, confirms their address in SES while the account is in its sandbox, and asks AWS for production access', () => {
+  const items = step(cfn, 'use').items;
+  assert.equal(items.find((i) => i.kind === 'console'), undefined, 'no console link: the page cannot open a Cognito user pool');
+  const runs = items.filter((i) => i.kind === 'command');
+  assert.equal(runs.length, 3);
+  assert.match(runs[0].run, /^aws cognito-idp admin-create-user --region \{\{region\}\} --user-pool-id \{\{UserPoolId\}\} --username colleague@example\.com --user-attributes Name=email,Value=colleague@example\.com Name=email_verified,Value=true --message-action SUPPRESS$/);
+  assert.match(runs[1].run, /^aws sesv2 create-email-identity --region \{\{region\}\} --email-identity colleague@example\.com$/);
+  assert.match(runs[2].run, /^aws sesv2 put-account-details --region \{\{region\}\} --production-access-enabled --mail-type TRANSACTIONAL --website-url \{\{AppUrl\}\}$/);
+  // The SES sandbox, and what leaves it, said plainly.
+  const body = step(cfn, 'use').body;
+  assert.match(body, /SES's sandbox, codes reach only confirmed addresses/);
+  assert.match(body, /ask AWS for production access/);
+  for (const text of [body, ...items.map((i) => i.label)]) assert.ok(!/team code|invite|Secrets Manager/i.test(text), text);
+});
+
 test('an update keeps every setting the customer chose, and the setup status id', () => {
   const update = step(cfn, 'updates').items.find((i) => i.kind === 'command').run;
   const kept = [...update.matchAll(/ParameterKey=([A-Za-z]+),UsePreviousValue=true/g)].map((m) => m[1]);
@@ -54,15 +84,21 @@ test('the outputs the page uses are outputs the stack and the module really have
   for (const o of nuon.outputs) assert.match(tf, new RegExp(`^output "${o.name}"`, 'm'), o.name);
 });
 
-test('the CloudFormation costs are the calculated ones, and the most it can cost covers every choice offered', () => {
+test('the CloudFormation costs are the calculated ones: Cognito and SES in place of the secret, and the most it can cost covers every choice offered', () => {
   const cost = step(cfn, 'cost');
   const typical = typicalMonth();
-  assert.deepEqual(typical.map((l) => l.part), ['secret', 'lambda', 'api', 'dynamodb', 'logs', 'data out'], 'the stack\'s API has its own line');
+  assert.deepEqual(typical.map((l) => l.part), ['cognito', 'email', 'lambda', 'api', 'dynamodb', 'logs', 'data out'], 'sign-in comes first: Cognito, then the emails');
   assert.deepEqual(cost.lines.map((l) => l.usd_per_month), typical.map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`), 'the body gives the typical total');
-  for (const i of [1, 2]) assert.ok(cost.lines[i].note.includes(typical[i].requests.toLocaleString('en-US')), `the ${typical[i].part} line names the requests it assumes`);
-  assert.match(cost.lines[2].label, /\(API Gateway\)$/);
-  assert.ok(cost.lines[2].note.startsWith(`$${PRICES.apiPerMillionRequests.toFixed(2)} per million requests`), cost.lines[2].note);
+  // The sign-in lines say what they price: a person a month, and the codes.
+  assert.ok(cost.lines[0].note.startsWith(`$${PRICES.cognitoPerActiveUser} a month for each person who signs in`), cost.lines[0].note);
+  assert.ok(cost.lines[0].note.includes(PRICES.cognitoFreeActiveUsers.toLocaleString('en-US')), 'the free tier, and that other pools may use it');
+  assert.ok(cost.lines[1].note.startsWith(`$${PRICES.sesPerThousandEmails.toFixed(2)} per 1,000 emails`), cost.lines[1].note);
+  assert.ok(cost.lines[1].note.includes(`${typical.find((l) => l.part === 'email').emails} codes a month`), 'the codes it assumes');
+  for (const i of [2, 3]) assert.ok(cost.lines[i].note.includes(typical[i].requests.toLocaleString('en-US')), `the ${typical[i].part} line names the requests it assumes`);
+  assert.match(cost.lines[3].label, /\(API Gateway\)$/);
+  assert.ok(cost.lines[3].note.startsWith(`$${PRICES.apiPerMillionRequests.toFixed(2)} per million requests`), cost.lines[3].note);
+  assert.ok(!JSON.stringify(cost).includes('Secrets Manager'), 'the team code is gone from the cost too');
   // The offered choices are a throttle of 3 a second and 0 (no throttle). The throttle bounds what reaches the
   // function, but not how long each request runs: up to the function's timeout, so 30 may run at once. With 0, API
   // Gateway takes and bills what it allows the account (10,000 a second), and Lambda runs what the account allows: 10
@@ -70,14 +106,26 @@ test('the CloudFormation costs are the calculated ones, and the most it can cost
   const offered = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.deepEqual(offered.choices, [String(DEFAULT_RATE), '0']);
   assert.deepEqual([cost.ceiling.usd_per_month, cost.ceiling.with], [mostPerMonth(throttled(DEFAULT_RATE)).total, `with the throttle at ${DEFAULT_RATE} requests a second`]);
-  assert.ok(cost.ceiling.label.startsWith(`Most it can cost with the throttle at ${DEFAULT_RATE} a second:`), 'the ceiling says it assumes the throttle');
+  assert.ok(cost.ceiling.label.startsWith(`Most it can cost with the throttle at ${DEFAULT_RATE} a second:`) && cost.ceiling.label.includes('20 people'), 'the ceiling says it assumes the throttle and a team');
   assert.deepEqual(cost.other_ceilings.map((c) => [c.usd_per_month, c.with]), [
     [mostPerMonth(unthrottled(10)).total, 'with no throttle in a new account'],
     [mostPerMonth(unthrottled(1000)).total, 'with no throttle at 1,000 at once'],
   ]);
   // Tofu's limits for these texts: the page says "Most it can cost: $A with …, or $B with …".
   for (const c of [cost.ceiling, ...cost.other_ceilings]) assert.ok(c.label.length <= 120 && c.with.length <= 60, c.label);
-  assert.ok(cost.source.includes(PRICES.region) && cost.source.includes(PRICES.read));
+  assert.ok(cost.source.includes(PRICES.region) && cost.source.includes(PRICES.read) && cost.source.includes('2026-11-29'), 'when each reading was made');
+});
+
+test('the ceilings count the codes: 20 people, each sent every code an address may have a day, which is what bounds the emails', () => {
+  const at3 = mostPerMonth(throttled(DEFAULT_RATE));
+  const { limits } = createRequire(import.meta.url)('../app/server.js');
+  assert.equal(at3.people, 20);
+  assert.equal(at3.emails, 20 * limits.CODES_PER_DAY * Math.ceil(730 / 24 + 1), 'people x the app\'s daily cap x the month\'s days');
+  assert.equal(at3.parts.email, Math.round(at3.emails / 1000 * PRICES.sesPerThousandEmails * 100) / 100, 'priced to the cent, as the other lines are');
+  assert.equal(at3.parts.cognito, 20 * PRICES.cognitoPerActiveUser);
+  // Without the cap, one address alone could ask at the throttle all month: hundreds of dollars of email. With it, the
+  // emails stay a dollar or so.
+  assert.ok(at3.parts.email < 2, `the email ceiling is bounded: ${at3.parts.email}`);
 });
 
 test('the ceilings count what the throttle leaves open: each request may run the whole timeout, and API Gateway bills a large one more than once', () => {
@@ -98,12 +146,13 @@ test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same 
   const fixed = nuonFixed();
   const [installer, nat, ip, secrets, ...app] = cost.lines.map((l) => l.usd_per_month);
   assert.deepEqual([installer, nat, ip], [fixed.installer, fixed.natGateway, fixed.publicIpv4]);
-  const typical = typicalMonth();
+  // That path's app still signs in with a team code, so its app lines are the ones without Cognito and SES.
+  const typical = typicalMonth(PRICES, TYPICAL, { signIn: 'team code' });
   assert.ok(typical.some((l) => l.part === 'api'), 'the Nuon module fronts the function with the same API Gateway');
   assert.equal(secrets, Math.round((typical[0].usd + PRICES.secretPerMonth) * 100) / 100);
   assert.deepEqual(app, typical.slice(1).map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`));
-  const ceiling = mostPerMonth(throttled(DEFAULT_RATE)).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
+  const ceiling = mostPerMonth(throttled(DEFAULT_RATE), PRICES, { signIn: 'team code' }).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
   assert.equal(cost.ceiling.usd_per_month, Math.round(ceiling * 100) / 100);
   assert.equal(cost.ceiling.with, `with the throttle at ${DEFAULT_RATE} requests a second`, 'the module\'s default throttle');
 });
@@ -145,6 +194,8 @@ test('the two files describe the same app and vendor, and name no real account o
 
 test('the files say what the ceilings leave out, what choosing no throttle risks, and what removal keeps', () => {
   assert.match(step(cfn, 'cost').source, /Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes\./, 'cloudformation');
+  assert.match(step(cfn, 'removal').body, /your notes and the user pool of who signs in included/, 'removal deletes the pool too');
+  assert.match(step(cfn, 'removal').body, /Cognito's own role for sending email through SES stays/, 'the service-linked role AWS makes is not the stack\'s to delete');
   assert.match(step(nuon, 'cost').source, /Not counted:[^.]*answers AWS sends itself to requests over the throttle,? with their TLS handshakes/, 'nuon');
   const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.match(cap.help, /0 means no throttle: a flood is billed in full \(see the estimate\) and can slow your other Lambda functions too\./, 'no throttle shares the account\'s capacity');

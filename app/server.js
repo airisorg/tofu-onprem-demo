@@ -1,15 +1,17 @@
 // Shared notes: a notes page for one team, running in the team's own AWS account.
 //
-// One Lambda function answers everything: the page (page/) and a small JSON API over one DynamoDB table. The team
-// signs in with a team code that AWS generated into the account's Secrets Manager. After that the browser holds only
-// a session cookie that its scripts cannot read. Nothing here calls anything outside the account.
+// One Lambda function answers everything: the page (page/) and a small JSON API over one DynamoDB table. Staff sign in
+// with their email: Cognito, in a user pool in the same account, emails them a one-time code, and the function swaps
+// that code for Cognito's tokens. The page then sends the access token with each request, and the function checks it
+// itself against the pool's public keys. Nothing here calls anything outside the account and its Region: DynamoDB,
+// and Cognito for sign-in and its keys.
 //
 // Requests arrive as API Gateway's HTTP API sends them to a Lambda proxy integration, payload format 2.0, and each
-// answer goes back in that format's shape: { statusCode, headers, cookies, isBase64Encoded, body }. A Lambda function
-// URL uses the same format, so the Nuon module's function URL works unchanged.
+// answer goes back in that format's shape: { statusCode, headers, isBase64Encoded, body }. A Lambda function URL uses
+// the same format.
 //
 // In AWS this file runs as index.js with the page inlined (bundle.mjs). From source, `npm start` runs it with notes
-// kept in memory (local.mjs).
+// kept in memory and a stand-in for Cognito that prints the codes (local.mjs).
 'use strict';
 
 const crypto = require('node:crypto');
@@ -19,26 +21,30 @@ const zlib = require('node:zlib');
 
 const PAGE = null; // bundle.mjs inlines page/ here; from source, readPage() reads the files
 
-const SESSION_DAYS = 30;
-const CODE_CACHE_MS = 5 * 60_000; // how long one function instance keeps the team code before reading it again
-const REREAD_MS = 30_000; // a code that fails may have been rotated: read it again, at most this often
-const MIN_CODE_LENGTH = 20;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT = 4000; // characters in one note
 const MAX_AUTHOR = 60;
 const MAX_NOTES = 5000; // notes a team can keep, so the table's size, and its bill, has a ceiling
 const PAGE_SIZE = 50; // notes in one list answer: 50 of the longest notes are well under Lambda's 6 MB answer limit
 const EXPORT_PAGE = 100; // notes in one export request: the page asks for pages until it has them all
-const WRONG_CODES = 20; // wrong codes one network may send to one function instance in WRONG_CODE_MS
-// Wrong codes one IPv6 /48, what one site or company is usually given (up to 65,536 networks of /64), may send in that
-// time: five networks' worth, so an office whose people mistype still gets in, while one site cannot multiply its
-// guesses by the networks it holds.
-const WRONG_CODES_SITE = 5 * WRONG_CODES;
-const WRONG_CODE_MS = 10 * 60_000;
+// Sign-in codes one email address may ask for in one day (UTC). Each one is an email SES bills, so this bounds what a
+// stranger who knows a colleague's address can make the account send, whichever network they send from. A person
+// needs about one a month: the page keeps them signed in for 30 days.
+const CODES_PER_DAY = 10;
+const MAX_EMAIL = 254;
+const MAX_TOKEN = 8192; // characters in an access or refresh token; Cognito's are about 1,000 and 1,800
+const MAX_CHALLENGE = 6000; // characters in the sign-in step the page hands back with the code
+const KEYS_REREAD_MS = 5 * 60_000; // a token signed with a key this instance has not seen reads the keys again, at most this often
+const CLOCK_SKEW_S = 60; // a token may say it was made up to a minute ahead of this clock
 // The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line.
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
-const MAX_ADDRESSES = 10_000; // networks one instance remembers wrong codes for
 const ID = /^[0-9a-z]{25}$/;
+
+// What the page says when sign-in cannot go on.
+const SIGN_IN = 'Sign in with your email.';
+const NOT_INVITED = "That email can't sign in to these notes. If it should, ask whoever looks after Shared notes in your AWS account to add it.";
+const WRONG_CODE = "That code doesn't match. Check the newest email from Shared notes and try again.";
+const OLD_CODE = 'That code has expired. Ask for a new one.';
 
 // AWS Region codes, as the console names them.
 const REGION_NAMES = {
@@ -65,97 +71,28 @@ class Refusal extends Error {
 }
 
 /**
- * The app. Tests and local.mjs pass their own store, team-code reader and clock; in AWS everything comes from the
- * environment the template sets.
+ * The app. Tests and local.mjs pass their own store, Cognito and clock; in AWS everything comes from the environment
+ * the template sets.
  */
 function createApp({
   env = process.env,
   now = () => Date.now(),
   log = (line) => console.log(JSON.stringify(line)),
   store = dynamoStore({ table: env.TABLE_NAME, region: env.AWS_REGION }),
-  readTeamCode = secretReader({ arn: env.TEAM_CODE_SECRET_ARN, region: env.AWS_REGION }),
+  cognito = cognitoClient({ region: env.AWS_REGION, poolId: env.USER_POOL_ID, clientId: env.USER_POOL_CLIENT_ID }),
   local = false,
 } = {}) {
   const version = env.APP_VERSION || 'v1';
   const team = env.TEAM_NAME || 'Our team';
   const features = { search: version !== 'v1' }; // v2 adds search
   const page = renderPage(PAGE ?? readPage());
-  const cookieName = local ? 'notes_session' : '__Host-notes_session';
+  const session = () => ({ team, version, features });
+  const verify = accessVerifier({ issuer: cognito.issuer, clientId: cognito.clientId, keys: cognito.keys, now });
 
-  // The team code, read from Secrets Manager and kept for a few minutes, a code too short to use included: refusing
-  // every sign-in must not cost a Secrets Manager read each time. With it comes the secret's version, which keys the
-  // sessions too; a reader that gives none (this computer, the tests) gets this instance's own random one.
-  const ownVersion = crypto.randomBytes(16).toString('hex');
-  let code = null;
-  let secretVersion = ownVersion;
-  let codeReadAt = -Infinity;
-  async function teamCode(trace, { fresh = false } = {}) {
-    if (fresh || code === null || now() - codeReadAt >= CODE_CACHE_MS) {
-      const read = await timed(trace, 'secret', readTeamCode);
-      const given = read !== null && typeof read === 'object';
-      code = String(given ? read.code ?? '' : read).trim();
-      secretVersion = given && read.version ? String(read.version) : ownVersion;
-      codeReadAt = now();
-    }
-    if (code.length < MIN_CODE_LENGTH) {
-      throw new Refusal(500, `The team code in Secrets Manager is shorter than ${MIN_CODE_LENGTH} characters. Ask your AWS admin to set a longer one.`);
-    }
-    return code;
-  }
-  // Checks something against the team code. If it fails and the code was read a while ago, the admin may have rotated
-  // it, so read it once more and check again.
-  async function withCode(trace, check) {
-    if (check(await teamCode(trace))) return true;
-    if (now() - codeReadAt < REREAD_MS) return false;
-    return check(await teamCode(trace, { fresh: true }));
-  }
-
-  // A session is the time it started and a MAC over it, keyed by the team code and the secret's version: changing the
-  // code signs everyone out, and a stranger who guesses a code cannot make a cookie to test it with, since only AWS and
-  // the app know the version (GetSecretValue gives it with the code). A guess must go through sign-in, which counts it.
-  const sign = (teamcode, issued) => crypto.createHmac('sha256', `shared-notes session|${secretVersion}|${teamcode}`).update(issued).digest('base64url');
-  function sessionCookie(teamcode) {
-    const issued = Math.floor(now() / 1000).toString(36);
-    const attrs = `Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
-    return `${cookieName}=${issued}.${sign(teamcode, issued)}; ${attrs}`;
-  }
-  const clearCookie = () => `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${local ? '' : '; Secure'}`;
-
-  // Wrong codes, counted for each network (networkOf), and for each IPv6 site (siteOf). A typed code (Nuon's setup
-  // stack takes one) could be guessed: a network that sent WRONG_CODES, or a site that sent WRONG_CODES_SITE, within
-  // WRONG_CODE_MS waits out the rest of that time. Nothing counts across all networks: a stranger could then keep the
-  // whole team out with a trickle of wrong codes. People already signed in are not affected. A right code clears no
-  // count: it may come from a colleague on the guesser's network. Each function instance counts its own.
-  const wrong = new Map(); // each network's or site's count, the oldest first
-  const limitOf = (key) => (key.endsWith('/48') ? WRONG_CODES_SITE : WRONG_CODES);
-  function stopIfTooManyWrong(keys) {
-    for (const key of keys) {
-      const seen = wrong.get(key);
-      if (!seen || now() - seen.since >= WRONG_CODE_MS || seen.count < limitOf(key)) continue;
-      const leftMs = seen.since + WRONG_CODE_MS - now();
-      const minutes = Math.ceil(leftMs / 60_000);
-      throw new Refusal(429, `Too many wrong codes from your network. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`, {
-        'Retry-After': String(Math.ceil(leftMs / 1000)),
-      });
-    }
-  }
-  function wrongCode(keys) {
-    for (const key of keys) {
-      const seen = wrong.get(key);
-      if (seen && now() - seen.since < WRONG_CODE_MS) { seen.count += 1; continue; }
-      wrong.delete(key); // a new count goes to the back, so the oldest are first
-      while (wrong.size >= MAX_ADDRESSES) wrong.delete(wrong.keys().next().value);
-      wrong.set(key, { count: 1, since: now() });
-    }
-  }
-
+  // A request is signed in when it carries an access token from this pool's app client that has not expired.
   async function signedIn(request) {
-    const value = cookieOf(request.event, cookieName);
-    const m = /^([0-9a-z]{1,10})\.([A-Za-z0-9_-]{43})$/.exec(value ?? '');
-    if (!m) return false;
-    const issuedMs = parseInt(m[1], 36) * 1000;
-    if (issuedMs > now() + 60_000 || now() - issuedMs > SESSION_DAYS * 86_400_000) return false;
-    return withCode(request.trace, (c) => same(sign(c, m[1]), m[2]));
+    const m = /^Bearer (\S+)$/.exec(String(request.event?.headers?.authorization ?? ''));
+    return Boolean(m && await verify(m[1], request.trace));
   }
 
   // ---- Routes ---------------------------------------------------------------------------------------------------
@@ -164,22 +101,74 @@ function createApp({
     ['GET', /^\/$/, 'page', () => ({ status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Encoding': 'gzip' }, body: page.gzip, base64: true })],
     ['GET', /^\/api\/health$/, 'health', () => json(200, { ok: true, version })],
 
-    ['POST', /^\/api\/session$/, 'sign-in', async (r) => {
-      const { code: given } = fields(r.body, { code: 'string' });
-      const ip = r.event?.requestContext?.http?.sourceIp ?? 'unknown';
-      const counted = [networkOf(ip), siteOf(ip)].filter(Boolean);
-      stopIfTooManyWrong(counted);
-      const ok = typeof given === 'string' && given.length <= 200 && await withCode(r.trace, (c) => same(given.trim(), c));
-      if (!ok) {
-        wrongCode(counted);
-        throw new Refusal(401, "That code doesn't match. Check it with your AWS admin, or ask a colleague for a new invite link.");
+    // Sign-in, step one: Cognito emails the address a code, if it belongs to someone in the pool. The page gets back
+    // the step to hand in with the code, and the address as Cognito shows it (a***@e***).
+    ['POST', /^\/api\/sign-in$/, 'sign-in', async (r) => {
+      const { email } = fields(r.body, { email: 'string' }, { all: true });
+      const address = emailOf(email);
+      const key = crypto.createHash('sha256').update(address).digest('base64url'); // the table never holds the address
+      const day = new Date(now()).toISOString().slice(0, 10);
+      if (!await timed(r.trace, 'dynamodb', () => store.countCode(key, { day, max: CODES_PER_DAY }))) {
+        throw new Refusal(429, `That email has had ${CODES_PER_DAY} codes today. Use the newest one, or ask again tomorrow.`, { 'Retry-After': String(Math.max(1, Math.ceil((Date.parse(`${day}T00:00:00Z`) + 86_400_000 - now()) / 1000))) });
       }
-      return { status: 204, cookies: [sessionCookie(await teamCode(r.trace))] };
+      let started;
+      try {
+        started = await timed(r.trace, 'cognito', () => cognito.startSignIn(address));
+      } catch (err) {
+        // No code went out, so none is counted.
+        await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));
+        if (['NotAuthorizedException', 'UserNotFoundException', 'UserNotConfirmedException', 'NoEmailCode'].includes(err?.name)) throw new Refusal(403, NOT_INVITED);
+        throw err;
+      }
+      return json(200, { challenge: packChallenge(started), to: started.to ?? null });
     }],
-    // Signing out ends this browser's session. A copy of the cookie elsewhere lasts until it expires or the team code
-    // is changed, which signs everyone out.
-    ['DELETE', /^\/api\/session$/, 'sign-out', () => ({ status: 204, cookies: [clearCookie()] })],
-    ['GET', /^\/api\/session$/, 'session', () => json(200, { team, version, features }), { auth: true }],
+    // Step two: the code. Cognito checks it and answers with tokens; the page keeps them and sends the access token
+    // with each request. The answer is the session the page shows, as GET /api/session gives it, with the tokens.
+    ['POST', /^\/api\/session$/, 'session-start', async (r) => {
+      const input = fields(r.body, { challenge: 'string', code: 'string' }, { all: true });
+      const step = unpackChallenge(input.challenge);
+      const code = input.code.replace(/\s+/g, '');
+      if (!/^[0-9]{6,8}$/.test(code)) throw new Refusal(400, 'Enter the code from the email: 6 to 8 digits.');
+      if (!step) throw new Refusal(401, OLD_CODE);
+      let tokens;
+      try {
+        tokens = await timed(r.trace, 'cognito', () => cognito.answerCode({ username: step.username, session: step.session, code }));
+      } catch (err) {
+        if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE);
+        if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) throw new Refusal(401, OLD_CODE);
+        if (err?.name === 'UserNotFoundException') throw new Refusal(403, NOT_INVITED);
+        throw err;
+      }
+      return json(200, { ...session(), tokens: { access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn } });
+    }],
+    // A new access token for the refresh token the page keeps (30 days), so nobody types a code every hour.
+    ['POST', /^\/api\/session\/refresh$/, 'refresh', async (r) => {
+      const { refresh } = fields(r.body, { refresh: 'string' }, { all: true });
+      if (!tokenShaped(refresh)) throw new Refusal(401, SIGN_IN);
+      let tokens;
+      try {
+        tokens = await timed(r.trace, 'cognito', () => cognito.refresh(refresh));
+      } catch (err) {
+        if (['NotAuthorizedException', 'UserNotFoundException'].includes(err?.name)) throw new Refusal(401, SIGN_IN);
+        throw err;
+      }
+      return json(200, { ...session(), tokens: { access: tokens.access, expiresIn: tokens.expiresIn } });
+    }],
+    // Signing out revokes the refresh token in Cognito, and the page forgets both tokens. An access token already
+    // handed out still opens the notes until it expires, within the hour.
+    ['POST', /^\/api\/sign-out$/, 'sign-out', async (r) => {
+      const { refresh } = fields(r.body, { refresh: 'string' }, { all: true });
+      if (tokenShaped(refresh)) {
+        try {
+          await timed(r.trace, 'cognito', () => cognito.revoke(refresh));
+        } catch (err) {
+          // A token Cognito no longer takes is as good as revoked.
+          if (!['UnauthorizedException', 'UnsupportedTokenTypeException', 'InvalidParameterException'].includes(err?.name)) throw err;
+        }
+      }
+      return { status: 204 };
+    }],
+    ['GET', /^\/api\/session$/, 'session', () => json(200, session()), { auth: true }],
 
     // The notes come in pages, newest first, the page asking for the next with `after`, as export does. Each is read at
     // half the cost (eventually consistent): the page shows a note it adds or changes from that request's own answer,
@@ -224,8 +213,6 @@ function createApp({
         next: more && notes.length ? notes[notes.length - 1].id : null,
       });
     }, { auth: true }],
-    // Anyone signed in may invite: they entered the code, or opened a link that holds it.
-    ['GET', /^\/api\/invite$/, 'invite', async (r) => json(200, { code: await teamCode(r.trace) }), { auth: true }],
     ['GET', /^\/api\/where$/, 'where', (r) => json(200, where(env, r.context, local, version)), { auth: true }],
   ];
 
@@ -239,7 +226,7 @@ function createApp({
     }
     try {
       if (method !== 'GET') crossSiteCheck(request.event);
-      if (route.opts.auth && !(await signedIn(request))) throw new Refusal(401, 'Sign in with your team code.');
+      if (route.opts.auth && !(await signedIn(request))) throw new Refusal(401, SIGN_IN);
       if (method === 'POST' || method === 'PATCH') request.body = jsonBody(request.event);
       return { route: route.name, ...(await route.run(request, ...route.hit.slice(1))) };
     } catch (err) {
@@ -270,7 +257,8 @@ function createApp({
       ...Object.entries(trace).map(([k, v]) => `${k};dur=${v.toFixed(1)}`),
       `app;dur=${Math.max(0, ms - Object.values(trace).reduce((a, b) => a + b, 0)).toFixed(1)}`,
     ].join(', ');
-    // One line per request: what was asked and how long each part took. Never a note, a name or a code.
+    // One line per request: what was asked and how long each part took. Never a note, a name, an email address, a
+    // code or a token: an error's own words are kept only with those taken out.
     log({
       route: out.route,
       method: METHODS.has(request.method) ? request.method : 'OTHER',
@@ -278,10 +266,8 @@ function createApp({
       ms,
       ...Object.fromEntries(Object.entries(trace).map(([k, v]) => [`${k}_ms`, Math.round(v)])),
       version,
-      ...(out.failure ? { error: out.failure.name, detail: String(out.failure.message).slice(0, 300) } : {}),
+      ...(out.failure ? { error: String(out.failure.name).slice(0, 60), detail: scrub(String(out.failure.message)).slice(0, 300) } : {}),
     });
-    // Each cookie goes in `cookies`, which API Gateway (and a function URL) sends as one Set-Cookie header each: a
-    // header's value must be one string, so `headers` could carry only one.
     return {
       statusCode: out.status,
       headers: {
@@ -290,15 +276,77 @@ function createApp({
         'Server-Timing': timing,
         ...out.headers,
       },
-      ...(out.cookies ? { cookies: out.cookies } : {}),
       isBase64Encoded: Boolean(out.base64),
       body: out.body ?? '',
     };
   }
 
-  // networksRemembered is for tests: how many networks the wrong-code memory holds.
-  return { handle, networksRemembered: () => wrong.size };
+  return { handle };
 }
+
+// ---- Sign-in ----------------------------------------------------------------------------------------------------
+
+/** An address as Cognito keeps it: trimmed and in lower case (the pool ignores case). */
+function emailOf(value) {
+  const address = value.trim().toLowerCase();
+  if (address.length > MAX_EMAIL || !/^[^\s@]+@[^\s@]+$/.test(address)) throw new Refusal(400, 'Enter your email address, such as name@example.com.');
+  return address;
+}
+
+/** The sign-in step the page hands back with the code: Cognito's session and the user it is for, in one opaque value. */
+const packChallenge = ({ username, session }) => Buffer.from(JSON.stringify({ u: username, s: session })).toString('base64url');
+function unpackChallenge(text) {
+  if (text.length > MAX_CHALLENGE || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
+  try {
+    const { u, s } = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    return typeof u === 'string' && u.length >= 1 && u.length <= 128 && typeof s === 'string' && s.length >= 20 && s.length <= 4096 ? { username: u, session: s } : null;
+  } catch {
+    return null;
+  }
+}
+
+const tokenShaped = (text) => text.length <= MAX_TOKEN && /^[A-Za-z0-9_.+/=-]+$/.test(text);
+
+/**
+ * Checks Cognito access tokens the way AWS says to: a JSON Web Token signed with RS256 by one of the pool's keys, from
+ * the pool's own issuer, made for this app client as an access token, and not expired. Node's own crypto does the
+ * work, so the function carries no library. The keys come from the pool's public address once per instance, and again
+ * at most every few minutes when a token names a key this instance has not seen: Cognito may add one.
+ */
+function accessVerifier({ issuer, clientId, keys, now = () => Date.now() }) {
+  let known = new Map();
+  let readAt = -Infinity;
+  async function keyFor(kid, trace) {
+    if (!known.has(kid) && now() - readAt >= KEYS_REREAD_MS) {
+      readAt = now();
+      const jwks = await timed(trace, 'cognito', keys);
+      known = new Map();
+      for (const jwk of Array.isArray(jwks) ? jwks : []) {
+        if (jwk?.kty !== 'RSA' || typeof jwk.kid !== 'string' || (jwk.use && jwk.use !== 'sig') || (jwk.alg && jwk.alg !== 'RS256')) continue;
+        try { known.set(jwk.kid, crypto.createPublicKey({ key: { kty: 'RSA', n: jwk.n, e: jwk.e }, format: 'jwk' })); } catch { /* not a key */ }
+      }
+    }
+    return known.get(kid) ?? null;
+  }
+  const part = (text) => { try { return JSON.parse(Buffer.from(text, 'base64url').toString('utf8')); } catch { return null; } };
+  return async (token, trace = {}) => {
+    if (typeof token !== 'string' || token.length > MAX_TOKEN) return null;
+    const pieces = token.split('.');
+    if (pieces.length !== 3 || pieces.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) return null;
+    const [header, claims] = [part(pieces[0]), part(pieces[1])];
+    if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || !claims || typeof claims !== 'object') return null;
+    const key = await keyFor(header.kid, trace);
+    if (!key) return null;
+    let signed = false;
+    try { signed = crypto.verify('RSA-SHA256', Buffer.from(`${pieces[0]}.${pieces[1]}`), key, Buffer.from(pieces[2], 'base64url')); } catch { /* malformed */ }
+    const at = now() / 1000;
+    const fresh = Number.isFinite(claims.exp) && claims.exp > at && Number.isFinite(claims.iat) && claims.iat <= at + CLOCK_SKEW_S;
+    return signed && fresh && claims.iss === issuer && claims.token_use === 'access' && claims.client_id === clientId ? claims : null;
+  };
+}
+
+/** Error words with anything that could be an address, a code or a token taken out, for the log. */
+const scrub = (text) => text.replace(/[^\s@'"]+@[^\s'"]+/g, '<address>').replace(/[A-Za-z0-9_+/=.-]{20,}/g, '<token>').replace(/\d{4,}/g, '<digits>');
 
 // ---- Requests ---------------------------------------------------------------------------------------------------
 
@@ -314,46 +362,10 @@ function afterOf(request) {
 }
 
 /**
- * The network a sign-in came from: an IPv4 address, or the first 64 bits of an IPv6 address, which is what one home or
- * office is given. Counting single IPv6 addresses would let one network send codes from billions of them.
- */
-function networkOf(ip) {
-  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
-  if (v4 || !ip.includes(':')) return v4 ? v4[1] : ip;
-  return `${groupsOf(ip).slice(0, 4).join(':')}::/64`;
-}
-
-/** The site an IPv6 sign-in came from: its first 48 bits, what one site or company is usually given. Null for IPv4. */
-function siteOf(ip) {
-  if (/^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.test(ip) || !ip.includes(':')) return null;
-  return `${groupsOf(ip).slice(0, 3).join(':')}::/48`;
-}
-
-/** An IPv6 address's eight groups, each without its leading zeros. */
-function groupsOf(ip) {
-  const [head, tail] = ip.toLowerCase().split('%')[0].split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
-  return groups.map((g) => g.replace(/^0+(?=.)/, ''));
-}
-
-// API Gateway gives each cookie as one item of `cookies`, and says it joins several Cookie headers with commas: an item
-// may hold more than one. No cookie value holds a comma or a semicolon (RFC 6265), so both split.
-function cookieOf(event, name) {
-  const all = [...(event?.cookies ?? []), String(event?.headers?.cookie ?? '')].flatMap((c) => String(c).split(/[;,]/));
-  for (const c of all) {
-    const at = c.indexOf('=');
-    if (at > 0 && c.slice(0, at).trim() === name) return c.slice(at + 1).trim();
-  }
-  return null;
-}
-
-/**
- * Changes come only from this page. The cookie is SameSite=Strict, and a browser also says where a request came from:
- * Sec-Fetch-Site from every current browser, Origin from nearly all. Either one naming another site is refused.
- * `Origin: null` is let through: the page's own Referrer-Policy (no-referrer) can make a browser send it on the page's
- * own writes. From another site, current browsers send Sec-Fetch-Site with it, and SameSite=Strict keeps the cookie back.
+ * Changes come only from this page. A browser says where a request came from: Sec-Fetch-Site from every current
+ * browser, Origin from nearly all. Either one naming another site is refused. `Origin: null` is let through: the page's
+ * own Referrer-Policy (no-referrer) can make a browser send it on the page's own writes. Another site's page could not
+ * sign its requests in anyway: the access token travels in a header that only this page's script sets.
  */
 function crossSiteCheck(event) {
   const h = event?.headers ?? {};
@@ -379,14 +391,15 @@ function jsonBody(event) {
   return value;
 }
 
-/** The body's fields, each of the type given, and nothing else. */
-function fields(body, types) {
+/** The body's fields, each of the type given, and nothing else; with `all`, each one must be there. */
+function fields(body, types, { all = false } = {}) {
   const out = {};
   for (const [key, value] of Object.entries(body ?? {})) {
     if (!Object.hasOwn(types, key)) throw new Refusal(400, `Unknown field: ${key.slice(0, 40)}.`);
     if (typeof value !== types[key]) throw new Refusal(400, `${key} must be a ${types[key]}.`);
     out[key] = value;
   }
+  for (const key of all ? Object.keys(types) : []) if (!Object.hasOwn(out, key)) throw new Refusal(400, `Send ${key}.`);
   return out;
 }
 
@@ -412,12 +425,6 @@ function authorName(author) {
 const newId = (at) => at.toString(36).padStart(9, '0') + crypto.randomBytes(8).toString('hex');
 
 const shown = (n) => ({ id: n.id, text: n.text, author: n.author, pinned: n.pinned, created: new Date(n.created).toISOString(), updated: new Date(n.updated).toISOString() });
-
-/** Compares two strings in constant time. */
-function same(a, b) {
-  const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
-  return crypto.timingSafeEqual(digest(a), digest(b));
-}
 
 // A transaction is also refused when a part was throttled, or when two people add or delete at the same moment (both
 // change the count): the same "try again in a moment".
@@ -446,7 +453,7 @@ function where(env, context, local, version) {
     regionName: REGION_NAMES[region] ?? region,
     function: env.AWS_LAMBDA_FUNCTION_NAME ?? '',
     table: env.TABLE_NAME ?? '',
-    secret: String(env.TEAM_CODE_SECRET_ARN ?? '').split(':secret:')[1]?.replace(/-[A-Za-z0-9]{6}$/, '') ?? '',
+    userPool: env.USER_POOL_ID ?? '',
   };
 }
 
@@ -523,20 +530,66 @@ function baseHeaders(local) {
 // The AWS SDK ships with Lambda's Node.js runtime, so it is loaded only when first used: from source the app runs
 // without it. Tests pass their own `load`.
 
-function secretReader({ arn, region, load = () => require('@aws-sdk/client-secrets-manager') }) {
-  let client = null;
-  return async () => {
-    const sm = load();
-    client ??= new sm.SecretsManagerClient({ region });
-    const out = await client.send(new sm.GetSecretValueCommand({ SecretId: arn }));
-    return { code: out.SecretString ?? '', version: out.VersionId ?? '' };
+/**
+ * The staff user pool, through its app client. Sign-in, refresh and revoking are Cognito's public calls, which take no
+ * AWS permission (Cognito reads no IAM policy for them), so the function's role holds none for Cognito. The pool's
+ * keys are public too, at the issuer's own address.
+ */
+function cognitoClient({ region, poolId, clientId, load = () => require('@aws-sdk/client-cognito-identity-provider'), fetchKeys = getKeys }) {
+  let sdk = null;
+  const client = () => {
+    if (!sdk) {
+      const c = load();
+      sdk = { c, client: new c.CognitoIdentityProviderClient({ region }) };
+    }
+    return sdk;
   };
+  const issuer = `https://cognito-idp.${region}.amazonaws.com/${poolId}`;
+  const tokens = (out) => {
+    const a = out?.AuthenticationResult;
+    // Anything but tokens (another challenge) means this sign-in cannot finish with a code.
+    if (!a?.AccessToken) throw Object.assign(new Error(`Cognito asked for ${out?.ChallengeName ?? 'nothing'}, not a code`), { name: 'NotAuthorizedException' });
+    return { access: a.AccessToken, refresh: a.RefreshToken, expiresIn: a.ExpiresIn };
+  };
+  return {
+    issuer,
+    clientId,
+    // Choice-based sign-in, asking for the emailed code. Cognito sends it through SES from the pool's sender.
+    async startSignIn(email) {
+      const { c, client: cl } = client();
+      const out = await cl.send(new c.InitiateAuthCommand({ AuthFlow: 'USER_AUTH', ClientId: clientId, AuthParameters: { USERNAME: email, PREFERRED_CHALLENGE: 'EMAIL_OTP' } }));
+      if (out.ChallengeName !== 'EMAIL_OTP' || !out.Session) throw Object.assign(new Error(`Cognito asked for ${out.ChallengeName ?? 'nothing'}, not an email code`), { name: 'NoEmailCode' });
+      return { session: out.Session, username: out.ChallengeParameters?.USERNAME ?? email, to: out.ChallengeParameters?.CODE_DELIVERY_DESTINATION };
+    },
+    async answerCode({ username, session, code }) {
+      const { c, client: cl } = client();
+      return tokens(await cl.send(new c.RespondToAuthChallengeCommand({ ClientId: clientId, ChallengeName: 'EMAIL_OTP', Session: session, ChallengeResponses: { USERNAME: username, EMAIL_OTP_CODE: code } })));
+    },
+    async refresh(refreshToken) {
+      const { c, client: cl } = client();
+      return tokens(await cl.send(new c.InitiateAuthCommand({ AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: clientId, AuthParameters: { REFRESH_TOKEN: refreshToken } })));
+    },
+    async revoke(refreshToken) {
+      const { c, client: cl } = client();
+      await cl.send(new c.RevokeTokenCommand({ ClientId: clientId, Token: refreshToken }));
+    },
+    keys: () => fetchKeys(`${issuer}/.well-known/jwks.json`),
+  };
+}
+
+/** The pool's public keys (JWKS), within 3 seconds. */
+async function getKeys(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+  if (!res.ok) throw new Error(`the user pool's keys answered ${res.status}`);
+  return (await res.json())?.keys ?? [];
 }
 
 /**
  * The notes in one DynamoDB table. Every note sits under the same partition key, sorted by id (oldest first), so one
  * query reads them newest first. A team's notes fit easily: a partition holds 10 GB. One more item, under its own
- * partition key, counts the notes: each add and delete changes it in the same transaction as the note.
+ * partition key, counts the notes: each add and delete changes it in the same transaction as the note. Under a third
+ * key, one item for each address that asked for sign-in codes today counts them; it holds a hash of the address, not
+ * the address.
  */
 function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dynamodb') }) {
   let sdk = null;
@@ -570,6 +623,18 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
   });
   /** Which part of a cancelled transaction refused: the code of each, in order ('None' for a part that did not). */
   const refused = (err) => (err?.name === 'TransactionCanceledException' ? (err.CancellationReasons ?? []).map((r) => r?.Code) : []);
+  const codes = (hash) => ({ pk: { S: 'codes' }, sk: { S: hash } });
+  const CODE_NAMES = { '#n': 'n', '#day': 'day' };
+  /** One conditional write that may be refused: true when it was made. */
+  const tried = async (command) => {
+    try {
+      await client().client.send(command);
+      return true;
+    } catch (err) {
+      if (gone(err)) return false;
+      throw err;
+    }
+  };
 
   return {
     // Newest first, from just after the note `after` when given. Export reads eventually consistent, at half the cost.
@@ -669,6 +734,44 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
         throw err;
       }
     },
+    // One more sign-in code for an address today, unless it has had `max`: true when counted. Each write is
+    // conditional, so two at once can never both take the last one. A first code on a new day starts the count again;
+    // two firsts at once both end up counted, one by the second try.
+    async countCode(hash, { day, max }) {
+      const { db } = client();
+      const more = () => tried(new db.UpdateItemCommand({
+        TableName: table,
+        Key: codes(hash),
+        UpdateExpression: 'ADD #n :one',
+        ConditionExpression: '#day = :day AND #n < :max',
+        ExpressionAttributeNames: CODE_NAMES,
+        ExpressionAttributeValues: { ':one': { N: '1' }, ':day': { S: day }, ':max': { N: String(max) } },
+      }));
+      const first = () => tried(new db.UpdateItemCommand({
+        TableName: table,
+        Key: codes(hash),
+        UpdateExpression: 'SET #day = :day, #n = :one',
+        ConditionExpression: 'attribute_not_exists(sk) OR #day <> :day',
+        ExpressionAttributeNames: CODE_NAMES,
+        ExpressionAttributeValues: { ':one': { N: '1' }, ':day': { S: day } },
+      }));
+      return (await more()) || (await first()) || more();
+    },
+    // Takes back a count when no code went out (an address with no sign-in). The item goes with the last one, so a
+    // stranger's made-up addresses leave nothing in the table.
+    async uncountCode(hash, { day }) {
+      const { db } = client();
+      const values = { ':one': { N: '1' }, ':day': { S: day } };
+      if (await tried(new db.DeleteItemCommand({ TableName: table, Key: codes(hash), ConditionExpression: '#day = :day AND #n = :one', ExpressionAttributeNames: CODE_NAMES, ExpressionAttributeValues: values }))) return;
+      await tried(new db.UpdateItemCommand({
+        TableName: table,
+        Key: codes(hash),
+        UpdateExpression: 'ADD #n :less',
+        ConditionExpression: '#day = :day AND #n > :one',
+        ExpressionAttributeNames: CODE_NAMES,
+        ExpressionAttributeValues: { ...values, ':less': { N: '-1' } },
+      }));
+    },
   };
 }
 
@@ -678,7 +781,6 @@ let app = null;
 exports.handler = (event, context) => (app ??= createApp()).handle(event, context);
 exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
-exports.secretReader = secretReader;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, SESSION_DAYS, CODE_CACHE_MS, REREAD_MS, MIN_CODE_LENGTH, WRONG_CODES, WRONG_CODES_SITE, WRONG_CODE_MS, MAX_ADDRESSES };
-exports.networkOf = networkOf;
-exports.siteOf = siteOf;
+exports.cognitoClient = cognitoClient;
+exports.accessVerifier = accessVerifier;
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, CODES_PER_DAY, MAX_EMAIL, MAX_TOKEN, KEYS_REREAD_MS, CLOCK_SKEW_S };

@@ -5,16 +5,53 @@ import http from 'node:http';
 import { test } from 'node:test';
 import { serve } from './local.mjs';
 
+/** One request to the local server: its status and its body read as JSON when it is JSON. */
+function ask(port, method, path, { body, token } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), 'sec-fetch-site': 'same-origin' } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, headers: res.headers, data: /json/.test(res.headers['content-type'] ?? '') && text ? JSON.parse(text) : text });
+      });
+    });
+    req.on('error', reject);
+    req.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+
 test('a request no URL parser can read is answered with 400, and the server keeps running with its notes', async () => {
-  const server = serve({ port: 0, code: 'sample-local-team-code-0123', log: () => {} });
+  const server = serve({ port: 0, email: 'you@example.com', log: () => {} });
   await once(server, 'listening');
   const { port } = server.address();
-  const status = (path) => new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port, path }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
-  });
   try {
-    assert.equal(await status('//'), 400);
-    assert.equal(await status('/api/health'), 200, 'the same server still answers');
+    assert.equal((await ask(port, 'GET', '//')).status, 400);
+    assert.equal((await ask(port, 'GET', '/api/health')).status, 200, 'the same server still answers');
+  } finally {
+    server.close();
+  }
+});
+
+test('on this computer you sign in with the code it prints, where Cognito would email it, and nobody else can', async () => {
+  const printed = [];
+  const server = serve({ port: 0, email: 'you@example.com', log: (line) => printed.push(line) });
+  await once(server, 'listening');
+  const { port } = server.address();
+  try {
+    assert.ok(printed.some((l) => l.includes('Sign in as you@example.com')), printed.join('\n'));
+    assert.equal((await ask(port, 'POST', '/api/sign-in', { body: { email: 'someone.else@example.com' } })).status, 403);
+    const asked = await ask(port, 'POST', '/api/sign-in', { body: { email: 'you@example.com' } });
+    assert.equal(asked.status, 200);
+    const code = /Sign-in code for you@example\.com: (\d{8})/.exec(printed.join('\n'))?.[1];
+    assert.ok(code, 'the code is printed here');
+    const signedIn = await ask(port, 'POST', '/api/session', { body: { challenge: asked.data.challenge, code } });
+    assert.equal(signedIn.status, 200);
+    assert.equal(signedIn.headers['set-cookie'], undefined, 'no cookie, here either');
+    const token = signedIn.data.tokens.access;
+    assert.equal((await ask(port, 'POST', '/api/notes', { body: { text: 'On this computer' }, token })).status, 201);
+    assert.deepEqual((await ask(port, 'GET', '/api/notes', { token })).data.notes.map((n) => n.text), ['On this computer']);
+    assert.equal((await ask(port, 'GET', '/api/notes')).status, 401);
   } finally {
     server.close();
   }

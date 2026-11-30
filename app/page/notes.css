@@ -99,7 +99,7 @@ button, .ghost, .primary {
 }
 .signin-card h1 { font-size: 22px; }
 .signin-card > p { color: var(--ink-2); }
-.signin-card .primary { justify-content: center; }
+.signin-card .primary, .signin-card .ghost { justify-content: center; }
 .field { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
 input, textarea {
   font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-2); border-radius: 9px;
@@ -223,20 +223,6 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
 .trace-empty { color: var(--muted); }
 
 .foot { text-align: center; color: var(--muted); font-size: 12.5px; padding: 0 16px 32px; }
-
-/* Invite */
-.dialog {
-  border: 1px solid var(--line); border-radius: 16px; padding: 0; width: min(480px, calc(100vw - 32px));
-  background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
-}
-.dialog::backdrop { background: rgba(10, 12, 14, 0.45); }
-.dialog-body { display: grid; gap: 14px; padding: 24px; }
-.dialog h2 { font-size: 18px; }
-.dialog p { color: var(--ink-2); }
-.copy-row { display: flex; gap: 8px; }
-.copy-row input { flex: 1; font-family: var(--mono); font-size: 12.5px; background: var(--code-bg); }
-.warn { background: var(--pin-soft); color: var(--ink); border: 1px solid var(--pin-line); border-radius: 9px; padding: 9px 12px; font-size: 13.5px; }
-.dialog-actions { display: flex; justify-content: flex-end; }
 
 @media (max-width: 900px) {
   .layout { grid-template-columns: minmax(0, 1fr); }

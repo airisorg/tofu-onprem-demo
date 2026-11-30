@@ -4,12 +4,15 @@
 //
 //   node deploy/cost.mjs     prints a typical month and the most a month can cost, line by line
 //
-// The two ways of shipping differ at the web address. The CloudFormation stack puts an API Gateway HTTP API in front
-// of the function, whose throttle caps requests a second; the Nuon module still gives the function a function URL and
-// caps requests at once with reserved concurrency. So each has its own typical month and its own ceilings.
+// The two ways of shipping make the same app: an API Gateway HTTP API in front of the function, whose stage throttle
+// caps requests a second; the function; and a DynamoDB table. They sign staff in differently for now. The
+// CloudFormation stack has a Cognito user pool, which emails each sign-in code through SES (signIn 'cognito'). The
+// Nuon module still runs the release before it, which reads a team code from Secrets Manager (signIn 'team code'),
+// until it gets a user pool of its own. Nuon adds an installer machine and its network, always on, and a second
+// secret in the setup stack, so it has its own ceiling (tofu/onboarding.nuon.json).
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CONCURRENCY, DEFAULT_RATE, MAX_READS, MAX_WRITES, MEMORY_MB, TIMEOUT_SECONDS } from './cloudformation/template.mjs';
+import { DEFAULT_RATE, MAX_READS, MAX_WRITES, MEMORY_MB, TIMEOUT_SECONDS } from './cloudformation/template.mjs';
 
 const { limits } = createRequire(import.meta.url)('../app/server.js');
 
@@ -25,8 +28,18 @@ export const PRICES = Object.freeze({
   dynamoPerMillionWrites: 0.625, // on-demand write request units
   dynamoPerGbMonth: 0.25, // storage
   backupPerGbMonth: 0.2, // point-in-time recovery, whatever the period
-  secretPerMonth: 0.4,
+  secretPerMonth: 0.4, // the Nuon path's team code
   secretPerTenThousandCalls: 0.05,
+  // Cognito user pools on the Essentials plan, for each monthly active user: anyone made, signed in, signed out or
+  // renewing a sign-in that month. $0.015 past a free 10,000 a month, which belong to the account (or its AWS
+  // organization) across all its user pools and do not expire. The free ones are not taken off here, since other
+  // pools in the account may use them. Read 2026-11-29 from aws.amazon.com/cognito/pricing.
+  cognitoPerActiveUser: 0.015,
+  cognitoFreeActiveUsers: 10_000,
+  // SES, for each email: an account new to SES since 2026-07-21 starts on its Essentials plan, $0.16 per 1,000 for the
+  // first 10 million a month (its plan without extras, "a la carte", is $0.10). The same in every Region. Read
+  // 2026-11-29 from aws.amazon.com/ses/pricing.
+  sesPerThousandEmails: 0.16,
   logsPerGbWritten: 0.5,
   // Data sent from the Region to the internet, by the GB a month: [up to, price]. Lambda bills its answers at these
   // rates. Read 2026-11-28 from AWS's price list for data transfer. Every account's first 100 GB a month across AWS
@@ -42,7 +55,9 @@ const HOURS = 730; // AWS's month
 const SECONDS = HOURS * 3600;
 const GB = 1e9; // decimal, which errs on the high side
 const LOG_BYTES = 400; // one request's log line with Lambda's JSON wrapper and CloudWatch's per-line overhead, at most
-const REREAD_SECONDS = 30; // app/server.js: a function instance reads the team code again at most this often
+const REREAD_SECONDS = 30; // the Nuon path's app: a function instance reads the team code again at most this often
+const DAYS_TOUCHED = Math.ceil(HOURS / 24) + 1; // a month of 730 hours touches at most 32 UTC days, each with its own codes
+const CODE_ITEM_BYTES = 200; // one address's count of today's codes in the table, with DynamoDB's own 100 bytes
 const cents = (usd) => Math.round(usd * 100) / 100;
 
 // What the app sends to the internet. An answer that carries no note is at most the page (GET /, always compressed)
@@ -89,32 +104,46 @@ export function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
 /**
  * A team of 20 on a working month: what each person does is a guess; the prices are AWS's. Most requests are the
  * page's refresh every 30 seconds, whose answer is the newest 50 notes: about 23 KB when notes are 300 characters.
+ * The page keeps a sign-in for 30 days (REFRESH_DAYS in the template), so each person asks for about one code a month,
+ * or two with a second browser.
  */
-export const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000 });
+export const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
+
+/** The sign-in lines of a month: Cognito and the emailed codes, or the Nuon path's team code. */
+function signInLines(signIn, p, t) {
+  if (signIn === 'team code') {
+    const warmHours = 8 * t.workdays; // one instance, re-reading the code every 5 minutes while the team works
+    return [{ part: 'secret', usd: p.secretPerMonth + (warmHours * 12 / 10_000) * p.secretPerTenThousandCalls }];
+  }
+  if (signIn !== 'cognito') throw new Error(`unknown sign-in ${JSON.stringify(signIn)}`);
+  return [
+    { part: 'cognito', usd: t.people * p.cognitoPerActiveUser, people: t.people },
+    { part: 'email', usd: t.people * t.codesPerPersonMonth / 1000 * p.sesPerThousandEmails, emails: t.people * t.codesPerPersonMonth },
+  ];
+}
 
 /**
- * The typical month, line by line. With `api` (the CloudFormation stack) each request also passes through API
- * Gateway, once each: its line comes after Lambda's. Without it (the Nuon module's function URL) there is no such line.
+ * The typical month, line by line: sign-in first, then the app. Each request also passes through API Gateway, once
+ * each: its line comes after Lambda's. Both ways of shipping front the function with an API, so both count it.
  */
-export function typicalMonth(p = PRICES, t = TYPICAL, { api = true } = {}) {
+export function typicalMonth(p = PRICES, t = TYPICAL, { signIn = 'cognito' } = {}) {
   const requests = t.people * t.requestsPerPersonDay * t.workdays;
-  const writes = t.people * t.notesPerPersonDay * t.workdays;
-  const warmHours = 8 * t.workdays; // one instance, re-reading the code every 5 minutes while the team works
+  // Each code also counts once in the table.
+  const writes = t.people * t.notesPerPersonDay * t.workdays + (signIn === 'cognito' ? t.people * t.codesPerPersonMonth : 0);
   return [
-    { part: 'secret', usd: p.secretPerMonth + (warmHours * 12 / 10_000) * p.secretPerTenThousandCalls },
+    ...signInLines(signIn, p, t),
     { part: 'lambda', usd: requests / 1e6 * p.lambdaPerMillionRequests + requests * t.secondsPerRequest * (MEMORY_MB / 1024) * p.lambdaPerGbSecond, requests },
-    ...(api ? [{ part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests }] : []),
+    { part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests },
     { part: 'dynamodb', usd: requests * t.readUnitsPerRequest / 1e6 * p.dynamoPerMillionReads + writes / 1e6 * p.dynamoPerMillionWrites + t.storedGb * (p.dynamoPerGbMonth + p.backupPerGbMonth) },
     { part: 'logs', usd: requests * LOG_BYTES / GB * p.logsPerGbWritten },
     { part: 'data out', usd: dataOutUsd(requests * t.bytesPerRequest * PACKET_OVERHEAD / GB, p.dataOutTiers) },
   ].map((line) => ({ ...line, usd: Math.max(0.01, cents(line.usd)) }));
 }
 
-/** How a setup bounds the requests: the Nuon module's reserved concurrency. Lambda allows 10 a second for each one. */
-export const reserved = (cap) => ({ perSecond: 10 * cap, atOnce: cap, apiPerSecond: 0 });
 /**
- * The CloudFormation stack's API throttle at `rate` a second. Each request may run the function's whole timeout, so
- * as many as rate x timeout may run at once: an account that allows fewer runs fewer, so this is the most.
+ * The CloudFormation stack's and the Nuon module's API throttle at `rate` a second. Each request may run the
+ * function's whole timeout, so as many as rate x timeout may run at once: an account that allows fewer runs fewer, so
+ * this is the most.
  */
 export const throttled = (rate) => ({ perSecond: rate, atOnce: rate * TIMEOUT_SECONDS, apiPerSecond: rate });
 /**
@@ -129,12 +158,16 @@ export const unthrottled = (atOnce) => ({ perSecond: Math.min(10 * atOnce, API_A
  * time, each for one instance's whole time and each sending the most an answer can; when API Gateway takes and bills
  * `apiPerSecond` a second, each as the largest request it takes (API_STEPS_PER_REQUEST); and the table at its read and
  * write limits all month, holding as many notes as the app keeps (MAX_NOTES), each as long as it can be.
+ * Sign-in: with Cognito, every one of `people` active, each sent every code an address may have each day
+ * (CODES_PER_DAY): nobody else can be sent one, since only an admin adds people. With the Nuon path's team code,
+ * every instance re-reading it as often as it does.
  * Not counted: requests over the cap or the throttle, which AWS turns away, and the answers AWS sends itself (to
  * those, and to requests the function cannot take), with their TLS handshakes.
  */
-export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES) {
+export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES, { signIn = 'cognito', people = TYPICAL.people } = {}) {
   const requests = perSecond * SECONDS;
-  const filledGb = limits.MAX_NOTES * ITEM_BYTES / GB;
+  const filledGb = (limits.MAX_NOTES * ITEM_BYTES + (signIn === 'cognito' ? people * CODE_ITEM_BYTES : 0)) / GB;
+  const emails = people * limits.CODES_PER_DAY * DAYS_TOUCHED;
   const answersGb = requests * (ANSWER_BYTES + TLS_BYTES) * PACKET_OVERHEAD / GB;
   const notesGb = (MAX_READS * READ_UNIT_BYTES + MAX_WRITES * WRITE_UNIT_BYTES) * JSON_GROWTH * PACKET_OVERHEAD * SECONDS / GB;
   const parts = {
@@ -144,10 +177,14 @@ export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES
     logs: requests * LOG_BYTES / GB * p.logsPerGbWritten,
     dynamoRequests: MAX_READS * SECONDS / 1e6 * p.dynamoPerMillionReads + MAX_WRITES * SECONDS / 1e6 * p.dynamoPerMillionWrites,
     storage: filledGb * (p.dynamoPerGbMonth + p.backupPerGbMonth),
-    secret: p.secretPerMonth + atOnce * (SECONDS / REREAD_SECONDS) / 10_000 * p.secretPerTenThousandCalls,
+    ...(signIn === 'team code'
+      ? { secret: p.secretPerMonth + atOnce * (SECONDS / REREAD_SECONDS) / 10_000 * p.secretPerTenThousandCalls }
+      : { cognito: people * p.cognitoPerActiveUser, email: emails / 1000 * p.sesPerThousandEmails }),
     dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),
   };
-  return { parts, filledGb, dataOutGb: answersGb + notesGb, total: cents(Object.values(parts).reduce((a, b) => a + b, 0)) };
+  // Each part to the cent, as the typical month's lines are, so a line and its part of the ceiling read the same.
+  const rounded = Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, cents(v)]));
+  return { parts: rounded, filledGb, dataOutGb: answersGb + notesGb, ...(signIn === 'cognito' ? { emails, people } : {}), total: cents(Object.values(parts).reduce((a, b) => a + b, 0)) };
 }
 
 /** Nuon's installer, its network exit and that exit's public address, always on. */
@@ -160,22 +197,23 @@ export function nuonFixed(p = PRICES) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  for (const [name, api] of [['CloudFormation', true], ['Nuon', false]]) {
-    const typical = typicalMonth(PRICES, TYPICAL, { api });
+  for (const [name, signIn] of [['CloudFormation, Cognito sign-in', 'cognito'], ['Nuon, team code', 'team code']]) {
+    const typical = typicalMonth(PRICES, TYPICAL, { signIn });
     console.log(`A typical month with ${name} (team of ${TYPICAL.people}), prices for ${PRICES.region} read ${PRICES.read}:`);
     for (const l of typical) console.log(`  ${l.part.padEnd(10)} $${l.usd.toFixed(2)}`);
     console.log(`  total      $${cents(typical.reduce((a, l) => a + l.usd, 0)).toFixed(2)}`);
   }
+  console.log('Nuon adds, always on:', nuonFixed(), `and its own secret $${PRICES.secretPerMonth.toFixed(2)}`);
   const ceilings = [
-    [`CloudFormation, the throttle at ${DEFAULT_RATE} requests a second`, throttled(DEFAULT_RATE)],
-    ['CloudFormation, no throttle, 10 at once (a new account)', unthrottled(10)],
-    ['CloudFormation, no throttle, 1,000 at once', unthrottled(1000)],
-    [`Nuon, ${DEFAULT_CONCURRENCY} requests at once`, reserved(DEFAULT_CONCURRENCY)],
+    [`the throttle at ${DEFAULT_RATE} requests a second`, throttled(DEFAULT_RATE)],
+    ['no throttle, 10 at once (a new account)', unthrottled(10)],
+    ['no throttle, 1,000 at once', unthrottled(1000)],
   ];
-  for (const [what, bound] of ceilings) {
-    const most = mostPerMonth(bound);
-    console.log(`The most a month can cost with ${what}: $${most.total.toFixed(2)}`);
-    for (const [k, v] of Object.entries(most.parts)) console.log(`  ${k.padEnd(15)} $${v.toFixed(2)}`);
+  for (const [name, signIn] of [['CloudFormation', 'cognito'], ['Nuon', 'team code']]) {
+    for (const [what, bound] of ceilings) {
+      const most = mostPerMonth(bound, PRICES, { signIn });
+      console.log(`The most a month can cost with ${name}, ${what}${signIn === 'cognito' ? `, ${most.people} people` : ''}: $${most.total.toFixed(2)}`);
+      for (const [k, v] of Object.entries(most.parts)) console.log(`  ${k.padEnd(15)} $${v.toFixed(2)}`);
+    }
   }
-  console.log('Nuon adds, always on:', nuonFixed());
 }

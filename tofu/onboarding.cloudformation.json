@@ -1,52 +1,111 @@
 {
   "onboarding": 1,
-  "vendor": { "name": "Tofu test vendor", "support_email": "support@example.com", "color": "#0f766e", "mark": "TV", "aws_accounts": ["123456789012"] },
+  "vendor": {
+    "name": "Tofu test vendor",
+    "support_email": "support@example.com",
+    "color": "#0f766e",
+    "mark": "TV",
+    "aws_accounts": [
+      "123456789012"
+    ]
+  },
   "app": {
     "name": "Shared notes",
     "summary": "A notes page for your team. It runs in your own AWS account, and your notes stay there.",
     "setup_minutes": 2
   },
   "engine": "cloudformation",
-  "source": { "template": "deploy/cloudformation/template.json" },
+  "source": {
+    "template": "deploy/cloudformation/template.json"
+  },
   "outputs": [
-    { "name": "AppUrl", "type": "https-url", "label": "Notes page" },
-    { "name": "TeamCodeSecretArn", "type": "aws-arn", "label": "Team code secret" }
+    {
+      "name": "AppUrl",
+      "type": "https-url",
+      "label": "Notes page"
+    },
+    {
+      "name": "UserPoolId",
+      "type": "word",
+      "label": "Sign-in user pool"
+    }
   ],
   "steps": [
     {
       "kind": "text",
       "title": "How this works",
-      "body": "You create one CloudFormation stack, and AWS builds Shared notes from it: a web page, its API and a table for the notes. Tofu test vendor can read the stack's setup status, its settings and outputs, such as your notes page's address, and nothing else: never your notes or the team code. Deleting the stack removes everything, that access included.",
-      "when": ["awaiting-aws-admin"]
+      "body": "You create one CloudFormation stack, and AWS builds Shared notes from it: a web page, its API, a table for the notes, and a Cognito user pool of the people who may sign in. They sign in with their email: Cognito emails each of them a one-time code, through Amazon SES in your account. Tofu test vendor can read the stack's setup status, its settings (your email among them) and outputs, such as your notes page's address, and nothing else: never your notes or who else signs in. Deleting the stack removes everything, that access included.",
+      "when": [
+        "awaiting-aws-admin"
+      ]
     },
     {
       "kind": "settings",
       "title": "Choose your settings",
       "body": "You can change these later by updating the stack.",
       "fields": [
-        { "param": "TeamName", "label": "Team name", "help": "Shown at the top of the notes page. Use 1 to 40 letters, digits, spaces, dots, underscores or hyphens.", "default": "Our team", "pattern": "^[A-Za-z0-9 ._-]{1,40}$" },
-        { "param": "MaxConcurrentRequests", "label": "Requests a second", "help": "Keep 3. AWS then lets 3 requests a second through to the notes page and asks faster ones to wait, and the page tries again. A team of 20 sends under one a second. 0 means no throttle: a flood is billed in full (see the estimate) and can slow your other Lambda functions too.", "default": "3", "choices": ["3", "0"] }
+        {
+          "param": "TeamName",
+          "label": "Team name",
+          "help": "Shown at the top of the notes page. Use 1 to 40 letters, digits, spaces, dots, underscores or hyphens.",
+          "default": "Our team",
+          "pattern": "^[A-Za-z0-9 ._-]{1,40}$"
+        },
+        {
+          "param": "MaxConcurrentRequests",
+          "label": "Requests a second",
+          "help": "Keep 3. AWS then lets 3 requests a second through to the notes page and asks faster ones to wait, and the page tries again. A team of 20 sends under one a second. 0 means no throttle: a flood is billed in full (see the estimate) and can slow your other Lambda functions too.",
+          "default": "3",
+          "choices": [
+            "3",
+            "0"
+          ]
+        },
+        {
+          "param": "AdminEmail",
+          "label": "Your email",
+          "help": "You sign in to the notes page with it first, and the team's sign-in codes are sent from it. AWS emails it a link to confirm it: open that link after you create the stack. Use your work email.",
+          "default": "",
+          "pattern": "^$|^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$"
+        }
       ]
     },
     {
       "kind": "permissions",
       "title": "Check what the stack may do",
-      "body": "Each role the stack creates, who can use it, and what it may do. The notes page's web address is open to anyone; your team code keeps the notes private."
+      "body": "Each role the stack creates, who can use it, and what it may do. The notes page's web address is open to anyone; only the people in your Cognito user pool can sign in to it."
     },
     {
       "kind": "launch",
       "title": "Create the stack in AWS",
-      "body": "AWS opens with everything filled in. Check the box about IAM resources with custom names, then choose Create stack.",
+      "body": "AWS opens with your settings filled in. Check your email address, check the box about IAM resources with custom names, then choose Create stack. AWS then emails that address a link to confirm it for Amazon SES: open it, or no sign-in code can be sent.",
       "button": "Create stack in AWS"
     },
     {
       "kind": "use",
       "title": "Use Shared notes",
-      "body": "Your team code is in Secrets Manager. In the notes page, Invite copies a link that lets a colleague in without it.",
+      "body": "First open the email from Amazon Web Services and choose its link: SES can then send sign-in codes from your address. Then open the notes page and sign in with your email. You add colleagues in your Cognito user pool. While your account is in SES's sandbox, codes reach only confirmed addresses: yours, and any you confirm in SES. To reach everyone, ask AWS for production access.",
       "items": [
-        { "kind": "link", "label": "Open the notes page", "href": "{{AppUrl}}" },
-        { "kind": "console", "label": "Find the team code in Secrets Manager", "resource_type": "AWS::SecretsManager::Secret", "id": "{{TeamCodeSecretArn}}" },
-        { "kind": "command", "label": "Read the team code with the AWS CLI", "run": "aws secretsmanager get-secret-value --region {{region}} --secret-id {{TeamCodeSecretArn}} --query SecretString --output text" }
+        {
+          "kind": "link",
+          "label": "Open the notes page",
+          "href": "{{AppUrl}}"
+        },
+        {
+          "kind": "command",
+          "label": "Add a colleague with the AWS CLI (their email, in both places)",
+          "run": "aws cognito-idp admin-create-user --region {{region}} --user-pool-id {{UserPoolId}} --username colleague@example.com --user-attributes Name=email,Value=colleague@example.com Name=email_verified,Value=true --message-action SUPPRESS"
+        },
+        {
+          "kind": "command",
+          "label": "In SES's sandbox, confirm a colleague's address (AWS emails them a link)",
+          "run": "aws sesv2 create-email-identity --region {{region}} --email-identity colleague@example.com"
+        },
+        {
+          "kind": "command",
+          "label": "Ask AWS to take SES out of its sandbox, so codes reach anyone you add",
+          "run": "aws sesv2 put-account-details --region {{region}} --production-access-enabled --mail-type TRANSACTIONAL --website-url {{AppUrl}}"
+        }
       ]
     },
     {
@@ -59,9 +118,22 @@
       "title": "Updates",
       "body": "Nothing changes until you apply a new version. In AWS, choose Update, then Replace existing template, and paste the new template's address. Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit. If the update fails, AWS puts the current version back.",
       "items": [
-        { "kind": "console", "label": "Open the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
-        { "kind": "value", "label": "New template's address", "value": "{{offer_template_url}}" },
-        { "kind": "command", "label": "Apply the new version with the AWS CLI", "run": "aws cloudformation update-stack --region {{region}} --stack-name {{stack_name}} --template-url '{{offer_template_url}}' --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=TeamName,UsePreviousValue=true ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ParameterKey=TofuStatusExternalId,UsePreviousValue=true" }
+        {
+          "kind": "console",
+          "label": "Open the stack in AWS",
+          "resource_type": "AWS::CloudFormation::Stack",
+          "id": "{{stack_arn}}"
+        },
+        {
+          "kind": "value",
+          "label": "New template's address",
+          "value": "{{offer_template_url}}"
+        },
+        {
+          "kind": "command",
+          "label": "Apply the new version with the AWS CLI",
+          "run": "aws cloudformation update-stack --region {{region}} --stack-name {{stack_name}} --template-url '{{offer_template_url}}' --capabilities CAPABILITY_NAMED_IAM --parameters ParameterKey=TeamName,UsePreviousValue=true ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ParameterKey=AdminEmail,UsePreviousValue=true ParameterKey=TofuStatusExternalId,UsePreviousValue=true"
+        }
       ]
     },
     {
@@ -72,30 +144,80 @@
     {
       "kind": "removal",
       "title": "Remove it",
-      "body": "First export your notes: Export in the notes page saves them all as one file. Then delete the stack. AWS removes everything it made, your notes included, and keeps one backup of the table in your account for 35 days before deleting it too. Tofu test vendor's read access goes last.",
+      "body": "First export your notes: Export in the notes page saves them all as one file. Then delete the stack. AWS removes everything it made, your notes and the user pool of who signs in included, and keeps one backup of the table in your account for 35 days before deleting it too. Tofu test vendor's read access goes last. Cognito's own role for sending email through SES stays: AWS made it, not the stack.",
       "items": [
-        { "kind": "console", "label": "Delete the stack in AWS", "resource_type": "AWS::CloudFormation::Stack", "id": "{{stack_arn}}" },
-        { "kind": "command", "label": "Delete it with the AWS CLI", "run": "aws cloudformation delete-stack --region {{region}} --stack-name {{stack_name}}" }
+        {
+          "kind": "console",
+          "label": "Delete the stack in AWS",
+          "resource_type": "AWS::CloudFormation::Stack",
+          "id": "{{stack_arn}}"
+        },
+        {
+          "kind": "command",
+          "label": "Delete it with the AWS CLI",
+          "run": "aws cloudformation delete-stack --region {{region}} --stack-name {{stack_name}}"
+        }
       ]
     },
     {
       "kind": "cost",
       "title": "Your AWS cost",
-      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.59 a month. Limits on requests, on the table and on the number of notes cap the rest.",
+      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.49 a month. Limits on requests, on the table, on the number of notes and on sign-in codes cap the rest.",
       "lines": [
-        { "label": "Team code (Secrets Manager)", "usd_per_month": 0.41, "note": "$0.40 a month for the secret, plus $0.05 per 10,000 reads of it." },
-        { "label": "Notes page and API (Lambda)", "usd_per_month": 0.01, "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month." },
-        { "label": "Web address and its throttle (API Gateway)", "usd_per_month": 0.04, "note": "$1.00 per million requests, counted in steps of 512 KB. Every request to the notes page passes through it: about 42,000 a month." },
-        { "label": "Notes table (DynamoDB)", "usd_per_month": 0.02, "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups." },
-        { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." },
-        { "label": "Data sent to your team (data transfer)", "usd_per_month": 0.1, "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free." }
+        {
+          "label": "Sign-in (Amazon Cognito, Essentials plan)",
+          "usd_per_month": 0.3,
+          "note": "$0.015 a month for each person who signs in. Free for your account's first 10,000 a month, unless other user pools use them."
+        },
+        {
+          "label": "Sign-in codes by email (Amazon SES)",
+          "usd_per_month": 0.01,
+          "note": "$0.16 per 1,000 emails on the plan a new SES account starts on ($0.10 a la carte). About 40 codes a month for a team of 20."
+        },
+        {
+          "label": "Notes page and API (Lambda)",
+          "usd_per_month": 0.01,
+          "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month."
+        },
+        {
+          "label": "Web address and its throttle (API Gateway)",
+          "usd_per_month": 0.04,
+          "note": "$1.00 per million requests, counted in steps of 512 KB. Every request to the notes page passes through it: about 42,000 a month."
+        },
+        {
+          "label": "Notes table (DynamoDB)",
+          "usd_per_month": 0.02,
+          "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups."
+        },
+        {
+          "label": "Logs (CloudWatch)",
+          "usd_per_month": 0.01,
+          "note": "$0.50 per GB written. Kept for 7 days."
+        },
+        {
+          "label": "Data sent to your team (data transfer)",
+          "usd_per_month": 0.1,
+          "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free."
+        }
       ],
-      "ceiling": { "label": "Most it can cost with the throttle at 3 a second: every part busy at its limit all month, the table full at 5,000 notes", "usd_per_month": 574.69, "with": "with the throttle at 3 requests a second" },
+      "ceiling": {
+        "label": "Most it can cost with the throttle at 3 a second: every part busy at its limit all month, the table full, 20 people",
+        "usd_per_month": 562.47,
+        "with": "with the throttle at 3 requests a second"
+      },
       "other_ceilings": [
-        { "label": "The same with no throttle, in a new AWS account, which runs at most 10 Lambda functions at once", "usd_per_month": 526445.71, "with": "with no throttle in a new account" },
-        { "label": "The same with no throttle, once AWS lets the account run 1,000 Lambda functions at once", "usd_per_month": 578526.22, "with": "with no throttle at 1,000 at once" }
+        {
+          "label": "The same with no throttle, in a new AWS account, which runs at most 10 Lambda functions at once",
+          "usd_per_month": 526442.26,
+          "with": "with no throttle in a new account"
+        },
+        {
+          "label": "The same with no throttle, once AWS lets the account run 1,000 Lambda functions at once",
+          "usd_per_month": 578089.15,
+          "with": "with no throttle at 1,000 at once"
+        }
       ],
-      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes."
+      "source": "AWS's public prices for US East (Ohio), read 2026-11-27; Cognito's and SES's read 2026-11-29. AWS bills by use, so these are estimates. Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes."
     }
   ]
 }
