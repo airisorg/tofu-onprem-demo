@@ -27,7 +27,7 @@
     {
       "kind": "launch",
       "title": "Create the setup stack in AWS",
-      "body": "AWS opens with Nuon's setup stack. Type a long random team code (at least 20 characters; a password manager can make one), check the boxes about IAM resources, then choose Create stack. If your AWS account is new or limited to 10 concurrent Lambda executions (Service Quotas, \"Concurrent executions\"), ask AWS to raise it above 102 before creating this stack: Nuon sets aside 3 for the app.",
+      "body": "AWS opens with Nuon's setup stack. Type a long random team code (at least 20 characters; a password manager can make one), check the boxes about IAM resources, then choose Create stack.",
       "button": "Create stack in AWS"
     },
     {
@@ -66,19 +66,20 @@
     {
       "kind": "cost",
       "title": "Your AWS cost",
-      "body": "AWS bills your account for what runs there; Tofu test vendor's own price is separate. Nuon's installer and its network run all the time, so they are most of the cost: about $64.90 a month for a team of 20.",
+      "body": "AWS bills your account for what runs there; Tofu test vendor's own price is separate. Nuon's installer and its network run all the time, so they are most of the cost: about $64.94 a month for a team of 20.",
       "lines": [
         { "label": "Nuon's installer machine (t3a.medium), always on", "usd_per_month": 27.45, "note": "$0.0376 an hour, plus its disk." },
         { "label": "Nuon's network exit (NAT gateway), always on", "usd_per_month": 32.85, "note": "$0.045 an hour, plus $0.045 per GB of traffic." },
         { "label": "The network exit's public address, always on", "usd_per_month": 3.65, "note": "$0.005 an hour." },
         { "label": "Two secrets: the team code and one Nuon keeps", "usd_per_month": 0.81, "note": "$0.40 a month each, plus $0.05 per 10,000 reads." },
         { "label": "Notes page and API (Lambda)", "usd_per_month": 0.01, "note": "$0.20 per million requests plus run time. A team of 20 makes about 42,000 a month." },
+        { "label": "Web address and its throttle (API Gateway)", "usd_per_month": 0.04, "note": "$1.00 per million requests, counted in steps of 512 KB. Every request to the notes page passes through it: about 42,000 a month." },
         { "label": "Notes table (DynamoDB)", "usd_per_month": 0.02, "note": "$0.125 per million reads and $0.625 per million writes, plus $0.45 a GB-month for the notes and 35 days of backups." },
         { "label": "Logs (CloudWatch)", "usd_per_month": 0.01, "note": "$0.50 per GB written. Kept for 7 days." },
         { "label": "Data sent to your team (data transfer)", "usd_per_month": 0.1, "note": "$0.09 per GB sent to the internet: each open notes page gets the newest notes every 30 seconds. Your account's first 100 GB a month are free." }
       ],
-      "ceiling": { "label": "Most it can cost: Nuon's parts, plus every app part busy at its limit all month, with the table full at 5,000 notes", "usd_per_month": 403.55, "with": "with 3 requests at once" },
-      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: the installer's disk and its network traffic, both small, and AWS's own answers to requests over the cap, with their TLS handshakes."
+      "ceiling": { "label": "Most it can cost with the throttle at 3 a second: Nuon's parts and every app part at its limit all month, 5,000 notes", "usd_per_month": 639.04, "with": "with the throttle at 3 requests a second" },
+      "source": "AWS's public prices for US East (Ohio), read 2026-11-27. AWS bills by use, so these are estimates. Not counted: the installer's disk and its network traffic, both small, and the answers AWS sends itself to requests over the throttle, with their TLS handshakes."
     }
   ]
 }

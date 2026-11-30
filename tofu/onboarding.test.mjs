@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { DEFAULT_CONCURRENCY, DEFAULT_RATE, MAX_RATE, template } from '../deploy/cloudformation/template.mjs';
-import { mostPerMonth, nuonFixed, PRICES, reserved, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
+import { DEFAULT_RATE, MAX_RATE, template } from '../deploy/cloudformation/template.mjs';
+import { mostPerMonth, nuonFixed, PRICES, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const cfn = JSON.parse(read('./onboarding.cloudformation.json'));
@@ -93,19 +93,28 @@ test('the ceilings count what the throttle leaves open: each request may run the
   assert.equal(typicalMonth().find((l) => l.part === 'api').usd, Math.round(TYPICAL.people * TYPICAL.requestsPerPersonDay * TYPICAL.workdays / 1e6 * PRICES.apiPerMillionRequests * 100) / 100);
 });
 
-test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same app, which has no API Gateway', () => {
+test('the Nuon costs add Nuon\'s always-on parts and its own secret to the same app, API and throttle included', () => {
   const cost = step(nuon, 'cost');
   const fixed = nuonFixed();
   const [installer, nat, ip, secrets, ...app] = cost.lines.map((l) => l.usd_per_month);
   assert.deepEqual([installer, nat, ip], [fixed.installer, fixed.natGateway, fixed.publicIpv4]);
-  const typical = typicalMonth(PRICES, TYPICAL, { api: false });
-  assert.ok(!typical.some((l) => l.part === 'api'), 'a function URL bills nothing of its own');
+  const typical = typicalMonth();
+  assert.ok(typical.some((l) => l.part === 'api'), 'the Nuon module fronts the function with the same API Gateway');
   assert.equal(secrets, Math.round((typical[0].usd + PRICES.secretPerMonth) * 100) / 100);
   assert.deepEqual(app, typical.slice(1).map((l) => l.usd));
   assert.ok(cost.body.includes(`about ${usd(sum(cost.lines))} a month`));
-  const ceiling = mostPerMonth(reserved(DEFAULT_CONCURRENCY)).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
+  const ceiling = mostPerMonth(throttled(DEFAULT_RATE)).total + PRICES.secretPerMonth + fixed.installer + fixed.natGateway + fixed.publicIpv4;
   assert.equal(cost.ceiling.usd_per_month, Math.round(ceiling * 100) / 100);
-  assert.equal(cost.ceiling.with, `with ${DEFAULT_CONCURRENCY} requests at once`, 'the module fixes the cap at 3');
+  assert.equal(cost.ceiling.with, `with the throttle at ${DEFAULT_RATE} requests a second`, 'the module\'s default throttle');
+});
+
+test('every cost line and ceiling fits the page\'s limits in both files', () => {
+  for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) {
+    const cost = step(file, 'cost');
+    assert.ok(cost.title.length <= 80 && cost.body.length <= 600 && cost.source.length <= 300 && cost.lines.length <= 12, name);
+    for (const l of cost.lines) assert.ok(l.label.length <= 120 && (l.note ?? '').length <= 200, `${name}: ${l.label}`);
+    for (const c of [cost.ceiling, ...(cost.other_ceilings ?? [])]) assert.ok(c.label.length <= 120 && c.with.length <= 60, `${name}: ${c.label}`);
+  }
 });
 
 test('every step but the team list is read by the AWS admin alone, so it speaks to them as "you"', () => {
@@ -136,7 +145,7 @@ test('the two files describe the same app and vendor, and name no real account o
 
 test('the files say what the ceilings leave out, what choosing no throttle risks, and what removal keeps', () => {
   assert.match(step(cfn, 'cost').source, /Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes\./, 'cloudformation');
-  assert.match(step(nuon, 'cost').source, /Not counted:[^.]*AWS's own answers to requests over the cap,? (and|with) their TLS handshakes/, 'nuon');
+  assert.match(step(nuon, 'cost').source, /Not counted:[^.]*answers AWS sends itself to requests over the throttle,? with their TLS handshakes/, 'nuon');
   const cap = step(cfn, 'settings').fields.find((f) => f.param === 'MaxConcurrentRequests');
   assert.match(cap.help, /0 means no throttle: a flood is billed in full \(see the estimate\) and can slow your other Lambda functions too\./, 'no throttle shares the account\'s capacity');
   for (const [name, file] of [['cloudformation', cfn], ['nuon', nuon]]) assert.match(step(file, 'removal').body, /backup of the table in your account for 35 days/, name);
@@ -158,6 +167,9 @@ test('the texts promise only what happens: no progress while AWS builds, every s
   const how = nuon.steps.find((s) => s.kind === 'text').body;
   assert.ok(!/as they read your notes/.test(how) && how.includes('could read it and your notes'), 'the vendor could read the notes; it is not said to do so');
   assert.ok(!step(nuon, 'launch').body.includes('This page shows the progress.'), 'Nuon launch makes no broken progress promise');
-  assert.ok(step(nuon, 'launch').body.includes('Concurrent executions') && step(nuon, 'launch').body.includes('102'));
+  // The API's throttle needs no Lambda quota, so a new account installs without raising anything first.
+  const launch = step(nuon, 'launch').body;
+  assert.ok(!/Service Quotas|Concurrent executions|quota|raise/i.test(launch), launch);
+  assert.ok(launch.includes('at least 20 characters') && launch.includes('Create stack'), 'the team code and the button');
   assert.ok(step(nuon, 'removal').body.includes(nuon.vendor.support_email));
 });
