@@ -1,7 +1,8 @@
 # Shared notes as a Terraform module that Nuon runs in the customer's AWS account. It makes the same app as the
-# CloudFormation template (../../cloudformation/template.mjs): a page and API in one Lambda function, and one
-# DynamoDB table. The team-code secret is not made here: the customer's AWS admin typed the code into Nuon's setup
-# stack, which keeps it in their Secrets Manager and hands this module its ARN.
+# CloudFormation template (../../cloudformation/template.mjs): a page and API in one Lambda function, one DynamoDB
+# table, and an HTTP API whose stage throttles requests a second. The team-code secret is not made here: the
+# customer's AWS admin typed the code into Nuon's setup stack, which keeps it in their Secrets Manager and hands this
+# module its ARN.
 
 locals {
   name = "notes-${var.install_id}"
@@ -83,8 +84,8 @@ resource "aws_lambda_function" "app" {
   source_code_hash = filebase64sha256("${path.module}/lambda.zip")
   memory_size      = 256
   timeout          = 10
-  # -1 is the provider's "no reservation".
-  reserved_concurrent_executions = var.max_concurrent_requests == 0 ? -1 : var.max_concurrent_requests
+  # Nothing is reserved: an account allowed only 10 runs at once, as a new one is, refuses a reservation. The API's
+  # stage throttle (below) caps the requests instead.
 
   # The app writes one line per request. Lambda's own start and report lines are left out (WARN keeps only its
   # warnings): they would be most of the log bill, and the app's line already carries the time taken.
@@ -109,10 +110,56 @@ resource "aws_lambda_function" "app" {
   depends_on = [aws_cloudwatch_log_group.app, aws_iam_role_policy.app]
 }
 
-# A public web address: the app asks for the team code before it shows or changes any note. With NONE, the AWS
-# provider adds both public permissions AWS has required since October 2025 (lambda:InvokeFunctionUrl, and
-# lambda:InvokeFunction only through a Function URL), so they are not declared again here.
-resource "aws_lambda_function_url" "app" {
-  function_name      = aws_lambda_function.app.function_name
+# The public web address: an HTTP API, API Gateway's cheapest kind, that hands every request to the function as it
+# comes (payload format 2.0) and sends back the function's answer. Anyone may call it; the app asks for the team
+# code before it shows or changes any note.
+resource "aws_apigatewayv2_api" "app" {
+  name          = "${local.name}-app"
+  description   = "Shared notes by Tofu test vendor: the notes page and its API"
+  protocol_type = "HTTP"
+}
+
+resource "aws_apigatewayv2_integration" "app" {
+  api_id                 = aws_apigatewayv2_api.app.id
+  integration_type       = "AWS_PROXY"
+  integration_method     = "POST"
+  integration_uri        = aws_lambda_function.app.invoke_arn
+  payload_format_version = "2.0"
+}
+
+# One route for every method and path: the app answers 404 or 405 itself.
+resource "aws_apigatewayv2_route" "app" {
+  api_id             = aws_apigatewayv2_api.app.id
+  route_key          = "$default"
   authorization_type = "NONE"
+  target             = "integrations/${aws_apigatewayv2_integration.app.id}"
+}
+
+# The $default stage serves the API at its own address with no path before the app's, and takes each change at once.
+# Its throttle is the cap on requests (max_concurrent_requests): a rate a second, and a burst of as many. With 0 the
+# block is left out, so the stage has no throttle of its own.
+resource "aws_apigatewayv2_stage" "app" {
+  api_id      = aws_apigatewayv2_api.app.id
+  name        = "$default"
+  auto_deploy = true
+
+  dynamic "default_route_settings" {
+    for_each = var.max_concurrent_requests == 0 ? [] : [var.max_concurrent_requests]
+    content {
+      throttling_rate_limit  = default_route_settings.value
+      throttling_burst_limit = default_route_settings.value
+    }
+  }
+
+  # The stage's first deployment holds the route, as the template's stage waits for it.
+  depends_on = [aws_apigatewayv2_route.app]
+}
+
+# API Gateway may call the function, and only for this API: source_arn holds it to the API's own requests.
+resource "aws_lambda_permission" "api" {
+  statement_id  = "AllowAppApiInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.app.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.app.execution_arn}/*"
 }

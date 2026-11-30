@@ -7,8 +7,8 @@ terraform {
   required_providers {
     aws = {
       source = "hashicorp/aws"
-      # A NONE Function URL's second public permission (lambda:InvokeFunction through a Function URL only) arrived in
-      # 6.28.0, and DynamoDB's on-demand maximum throughput and backup period are both older; 6.50.0 covers all three.
+      # HTTP APIs and their stage throttle, DynamoDB's on-demand maximum throughput and a backup period of 35 days
+      # all predate this floor.
       version = ">= 6.50.0, < 7.0.0"
     }
   }

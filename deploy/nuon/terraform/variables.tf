@@ -30,7 +30,7 @@ variable "team_name" {
 variable "max_concurrent_requests" {
   type        = number
   default     = 3
-  description = "The most requests the app answers at once, so a flood of requests is slowed down instead of billed at full speed. 0 means no limit of its own: use 0 only if AWS refuses the cap, as new accounts that can run only 10 Lambda functions at once do."
+  description = "The most requests a second the notes page's API lets through: AWS asks faster ones to wait, and the page tries again. 0 means no throttle of its own: the account's own limits apply. The name is older than the throttle; Nuon's app config and existing installs keep using it."
 
   validation {
     condition     = var.max_concurrent_requests >= 0 && var.max_concurrent_requests <= 10 && floor(var.max_concurrent_requests) == var.max_concurrent_requests

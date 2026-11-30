@@ -3,7 +3,7 @@
 
 output "app_url" {
   description = "The notes page. The team opens it and enters the team code."
-  value       = aws_lambda_function_url.app.function_url
+  value       = aws_apigatewayv2_api.app.api_endpoint
 }
 
 output "version" {
@@ -35,6 +35,6 @@ output "resources_json" {
     { type = "AWS::Logs::LogGroup", id = aws_cloudwatch_log_group.app.name },
     { type = "AWS::IAM::Role", id = aws_iam_role.app.name },
     { type = "AWS::Lambda::Function", id = aws_lambda_function.app.function_name },
-    { type = "AWS::Lambda::Url", id = aws_lambda_function_url.app.function_name },
+    { type = "AWS::ApiGatewayV2::Api", id = aws_apigatewayv2_api.app.id },
   ])
 }
