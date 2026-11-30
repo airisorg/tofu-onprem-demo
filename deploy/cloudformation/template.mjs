@@ -363,12 +363,13 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         UpdateReplacePolicy: 'Delete',
         Properties: { LogGroupName: sub('/aws/lambda/${AWS::StackName}-app'), RetentionInDays: 7 },
       },
-      // The function may write its own logs and read and write its own table. Nothing else: Cognito's sign-in calls
-      // take no AWS permission.
+      // The function may write its own logs, read and write its own table, and list the IAM Identity Center instances
+      // the account can see, to find the AWS access portal its console links go through. Nothing else: Cognito's
+      // sign-in calls take no AWS permission.
       AppRole: {
         Type: 'AWS::IAM::Role',
         Properties: {
-          Description: 'Shared notes app: its own logs and its own table',
+          Description: 'Shared notes app: its own logs and its own table, and the AWS access portal its links go through',
           AssumeRolePolicyDocument: policy({ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }),
           Policies: [{
             PolicyName: 'notes-app',
@@ -376,6 +377,9 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
               // The log group's Arn attribute ends in :*, which covers its log streams.
               { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: getAtt('AppLogGroup', 'Arn') },
               { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },
+              // A read of the instances' ids and owners, not of who may sign in. ListInstances has no resource type and no
+              // condition key, so AWS takes it only with Resource "*".
+              { Sid: 'AccessPortal', Effect: 'Allow', Action: 'sso:ListInstances', Resource: '*' },
             ),
           }],
         },

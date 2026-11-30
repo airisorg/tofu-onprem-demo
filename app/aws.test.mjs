@@ -1,13 +1,15 @@
-// The two places the app talks to AWS: the DynamoDB store and the Cognito user pool. Small stand-ins for the AWS SDK
-// record each request; the DynamoDB one behaves like one table, so the requests' exact shape is checked without AWS.
+// The places the app talks to AWS: the DynamoDB store, the Cognito user pool, and IAM Identity Center for the AWS
+// access portal. Small stand-ins for the AWS SDK record each request; the DynamoDB one behaves like one table, so the
+// requests' exact shape is checked without AWS.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { localCognito } from './local.mjs';
 
 const require = createRequire(import.meta.url);
-const { createApp, dynamoStore, cognitoClient, limits } = require('./server.js');
+const { createApp, dynamoStore, cognitoClient, accessPortal, PORTAL_REGIONS, limits } = require('./server.js');
 const { ANSWER_BYTES, ITEM_BYTES, JSON_GROWTH } = await import('../deploy/cost.mjs');
+const { TIMEOUT_SECONDS } = await import('../deploy/cloudformation/template.mjs');
 
 /**
  * An item's size as DynamoDB counts it for read and write units: each attribute's name in UTF-8 plus its value, a
@@ -315,6 +317,7 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     now: () => clock,
     log: () => {},
     cognito: step,
+    portal: async () => 'https://d-1234567890.awsapps.com/start', // every portal's address is this long
   });
   let token;
   let refresh;
@@ -463,4 +466,149 @@ test('the Cognito client makes the calls AWS documents, to its own pool and app 
   // The pool's public keys, at its issuer's own address.
   await cognito.keys();
   assert.deepEqual(fetched, ['https://cognito-idp.us-east-2.amazonaws.com/us-east-2_AbCdEf123/.well-known/jwks.json']);
+});
+
+/**
+ * A stand-in for @aws-sdk/client-sso-admin. ListInstances answers, in each Region, with the instances `kept` lists for
+ * it (none elsewhere), or with the error `failing` lists. In a Region `held` lists no answer ever comes: the call ends
+ * only when it is cancelled, with the SDK's AbortError.
+ */
+function fakeIdentityCenter({ kept = {}, failing = {}, held = [] } = {}) {
+  const sent = [];
+  const sdk = {
+    ListInstancesCommand: class { constructor(input) { this.name = 'ListInstances'; this.input = input; } },
+    SSOAdminClient: class {
+      constructor(config) { this.region = config.region; }
+      send(command, options = {}) {
+        sent.push({ region: this.region, name: command.name, input: structuredClone(command.input), signal: options.abortSignal });
+        if (held.includes(this.region)) {
+          return new Promise((_, reject) => options.abortSignal?.addEventListener('abort', () => reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))));
+        }
+        if (failing[this.region]) return Promise.reject(failing[this.region]);
+        return Promise.resolve({ Instances: structuredClone(kept[this.region] ?? []), $metadata: { httpStatusCode: 200 } });
+      }
+    },
+  };
+  return { sdk, sent };
+}
+
+// Instances as ListInstances describes them, with AWS's sample ids: the organization's, owned by its management
+// account, and one that a member account made for itself (an account instance).
+const ORG_INSTANCE = { InstanceArn: 'arn:aws:sso:::instance/ssoins-1234567890abcdef', IdentityStoreId: 'd-1234567890', OwnerAccountId: '111122223333', Name: 'Sample organization', CreatedDate: new Date('2026-01-05T12:00:00Z'), Status: 'ACTIVE' };
+const OWN_INSTANCE = { InstanceArn: 'arn:aws:sso:::instance/ssoins-abcdef1234567890', IdentityStoreId: 'd-0123456789', OwnerAccountId: '123456789012', Name: 'Sample account instance', CreatedDate: new Date('2026-02-05T12:00:00Z'), Status: 'ACTIVE' };
+const ACCOUNT = '123456789012';
+const PORTAL = 'https://d-1234567890.awsapps.com/start';
+
+test('the access portal is the organization\'s, from IAM Identity Center\'s ListInstances: the function\'s Region first, then us-east-1, then every other at once, and once per instance', async () => {
+  const regions = ['us-east-1', 'us-east-2', 'eu-west-1', 'ap-southeast-2'];
+  const look = (kept, region = 'us-east-2') => {
+    const f = fakeIdentityCenter({ kept });
+    return { f, portal: accessPortal({ region, regions, load: () => f.sdk }) };
+  };
+  // Kept in the function's own Region: one call, with no parameters (it answers for the Region it is sent to).
+  let { f, portal } = look({ 'us-east-2': [ORG_INSTANCE] });
+  assert.equal(await portal(ACCOUNT), PORTAL);
+  assert.deepEqual(f.sent.map((s) => [s.region, s.name, s.input]), [['us-east-2', 'ListInstances', {}]]);
+  assert.equal(await portal(ACCOUNT), PORTAL);
+  assert.equal(f.sent.length, 1, 'kept for the life of the function\'s instance');
+  // Kept in us-east-1: two calls.
+  ({ f, portal } = look({ 'us-east-1': [ORG_INSTANCE] }));
+  assert.equal(await portal(ACCOUNT), PORTAL);
+  assert.deepEqual(f.sent.map((s) => s.region), ['us-east-2', 'us-east-1']);
+  // Kept anywhere else: then the rest at once.
+  ({ f, portal } = look({ 'ap-southeast-2': [ORG_INSTANCE] }));
+  assert.equal(await portal(ACCOUNT), PORTAL);
+  assert.deepEqual(f.sent.map((s) => s.region), ['us-east-2', 'us-east-1', 'eu-west-1', 'ap-southeast-2']);
+  // A function in us-east-1 asks it once. None anywhere is kept as well, so the instance does not ask again.
+  ({ f, portal } = look({}, 'us-east-1'));
+  assert.equal(await portal(ACCOUNT), null);
+  assert.deepEqual(f.sent.map((s) => s.region), ['us-east-1', 'us-east-2', 'eu-west-1', 'ap-southeast-2']);
+  assert.equal(await portal(ACCOUNT), null);
+  assert.equal(f.sent.length, 4);
+});
+
+test('only the organization\'s active instance gives a portal: not one the account owns itself, not one being made or deleted, and not an identity store id of another form', async () => {
+  const portal = (instances) => accessPortal({ region: 'us-east-2', regions: ['us-east-2'], load: () => fakeIdentityCenter({ kept: { 'us-east-2': instances } }).sdk })(ACCOUNT);
+  assert.equal(await portal([OWN_INSTANCE]), null, 'an account instance signs in to no AWS account');
+  assert.equal(await portal([OWN_INSTANCE, ORG_INSTANCE]), PORTAL, 'beside one, the organization\'s');
+  for (const Status of ['CREATE_IN_PROGRESS', 'CREATE_FAILED', 'DELETE_IN_PROGRESS']) assert.equal(await portal([{ ...ORG_INSTANCE, Status }]), null, Status);
+  for (const IdentityStoreId of ['1234abcd-12ab-34cd-56ef-1234567890ab', 'd-12345678', 'D-1234567890', 'd-1234567890.example.com', undefined]) {
+    assert.equal(await portal([{ ...ORG_INSTANCE, IdentityStoreId }]), null, String(IdentityStoreId));
+  }
+  assert.equal(await portal([{ ...ORG_INSTANCE, OwnerAccountId: undefined }]), null, 'no owner named');
+});
+
+test('a refusal, a Region the account has not turned on, or no SDK gives no portal, throws nothing and logs nothing; another partition is not asked at all', async () => {
+  const said = [];
+  const kept = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+  for (const k of Object.keys(kept)) console[k] = (...a) => said.push(a);
+  try {
+    const denied = Object.assign(new Error('User: arn:aws:sts::123456789012:assumed-role/sample/app is not authorized to perform: sso:ListInstances'), { name: 'AccessDeniedException' });
+    const off = Object.assign(new Error('The security token included in the request is invalid.'), { name: 'UnrecognizedClientException' });
+    let f = fakeIdentityCenter({ failing: { 'us-east-2': denied, 'us-east-1': off }, kept: { 'eu-west-1': [ORG_INSTANCE] } });
+    assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2', 'eu-west-1'], load: () => f.sdk })(ACCOUNT), PORTAL, 'a refusal in one Region does not stop the others');
+    f = fakeIdentityCenter({ failing: { 'us-east-2': denied } });
+    assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-2'], load: () => f.sdk })(ACCOUNT), null);
+    const missing = () => { throw Object.assign(new Error("Cannot find module '@aws-sdk/client-sso-admin'"), { code: 'MODULE_NOT_FOUND' }); };
+    assert.equal(await accessPortal({ region: 'us-east-2', load: missing })(ACCOUNT), null, 'from source there is no SDK');
+    f = fakeIdentityCenter({ kept: { 'us-gov-west-1': [ORG_INSTANCE] } });
+    assert.equal(await accessPortal({ region: 'us-gov-west-1', load: () => f.sdk })(ACCOUNT), null, 'AWS GovCloud\'s portals are not at awsapps.com');
+    assert.deepEqual(f.sent, []);
+    // Only an account number is looked up, and anything else does not keep the answer from it.
+    f = fakeIdentityCenter({ kept: { 'us-east-2': [ORG_INSTANCE] } });
+    const portal = accessPortal({ region: 'us-east-2', regions: ['us-east-2'], load: () => f.sdk });
+    assert.equal(await portal(''), null);
+    assert.equal(f.sent.length, 0);
+    assert.equal(await portal(ACCOUNT), PORTAL);
+  } finally {
+    Object.assign(console, kept);
+  }
+  assert.deepEqual(said, [], 'nothing logged');
+});
+
+test('a Region that never answers is given up on after the wait, and its call cancelled: the panel gets plain links, not a request left hanging', { timeout: 10_000 }, async () => {
+  const f = fakeIdentityCenter({ held: ['us-east-1', 'us-east-2', 'eu-west-1'] });
+  const portal = accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2', 'eu-west-1'], load: () => f.sdk, waitMs: 50 });
+  const started = performance.now();
+  let timer;
+  const answer = await Promise.race([portal(ACCOUNT), new Promise((r) => { timer = setTimeout(r, 3000, 'still waiting'); })]);
+  clearTimeout(timer);
+  assert.equal(answer, null, 'given up on, not waited for');
+  assert.ok(performance.now() - started < 1500, `${Math.round(performance.now() - started)} ms`);
+  assert.deepEqual(f.sent.map((s) => s.region), ['us-east-2', 'us-east-1', 'eu-west-1']);
+  assert.ok(f.sent.every((s) => s.signal?.aborted), 'each call is cancelled once its time is up');
+  // A Region that hangs does not hold up the next.
+  const g = fakeIdentityCenter({ held: ['us-east-2'], kept: { 'us-east-1': [ORG_INSTANCE] } });
+  assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2'], load: () => g.sdk, waitMs: 50 })(ACCOUNT), PORTAL);
+});
+
+test('two different portals name neither; a late answer is asked again after 10 minutes; a Region not on the list still asks itself and us-east-1', { timeout: 10_000 }, async () => {
+  const OTHER = { ...ORG_INSTANCE, InstanceArn: 'arn:aws:sso:::instance/ssoins-abcdef1234567890', IdentityStoreId: 'd-0123456789' };
+  let f = fakeIdentityCenter({ kept: { 'us-east-2': [ORG_INSTANCE, OTHER] } });
+  assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-2'], load: () => f.sdk })(ACCOUNT), null, 'two in one Region');
+  f = fakeIdentityCenter({ kept: { 'eu-west-1': [ORG_INSTANCE], 'ap-southeast-2': [OTHER] } });
+  assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2', 'eu-west-1', 'ap-southeast-2'], load: () => f.sdk })(ACCOUNT), null, 'two in one round');
+  f = fakeIdentityCenter({ kept: { 'eu-west-1': [ORG_INSTANCE], 'ap-southeast-2': [ORG_INSTANCE] } });
+  assert.equal(await accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2', 'eu-west-1', 'ap-southeast-2'], load: () => f.sdk })(ACCOUNT), PORTAL, 'one instance kept in two Regions');
+  let clock = 0;
+  const held = fakeIdentityCenter({ held: ['us-east-2', 'us-east-1'] });
+  let late = true;
+  const sdk = { ...held.sdk, SSOAdminClient: class extends held.sdk.SSOAdminClient { send(c, o) { return late ? super.send(c, o) : Promise.resolve({ Instances: [ORG_INSTANCE] }); } } };
+  const portal = accessPortal({ region: 'us-east-2', regions: ['us-east-1', 'us-east-2'], load: () => sdk, waitMs: 20, now: () => clock });
+  assert.equal(await portal(ACCOUNT), null);
+  late = false;
+  clock += 60_000;
+  assert.equal(await portal(ACCOUNT), null, 'kept for a while');
+  clock += 10 * 60_000;
+  assert.equal(await portal(ACCOUNT), PORTAL, 'then asked again');
+  f = fakeIdentityCenter({ kept: { 'us-east-1': [ORG_INSTANCE] } });
+  assert.equal(await accessPortal({ region: 'eu-west-4', regions: ['us-east-1', 'eu-west-1'], load: () => f.sdk })(ACCOUNT), PORTAL);
+  assert.deepEqual(f.sent.map((s) => s.region), ['eu-west-4', 'us-east-1']);
+});
+
+test('in AWS the lookup asks only AWS\'s commercial Regions, each for at most PORTAL_WAIT_MS, so its three rounds fit well inside the function\'s timeout', () => {
+  assert.ok(PORTAL_REGIONS.includes('us-east-1') && PORTAL_REGIONS.includes('us-east-2'));
+  assert.equal(new Set(PORTAL_REGIONS).size, PORTAL_REGIONS.length, 'each once');
+  for (const r of PORTAL_REGIONS) assert.match(r, /^(us|ca|mx|sa|eu|af|il|me|ap)-(east|west|central|north|south|southeast|northeast)-\d$/, r);
+  assert.ok(limits.PORTAL_WAIT_MS <= 2000 && 3 * limits.PORTAL_WAIT_MS <= TIMEOUT_SECONDS * 1000 / 2, `${limits.PORTAL_WAIT_MS} ms`);
 });

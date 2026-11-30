@@ -19,6 +19,8 @@ const POOL_ID = 'us-east-2_AbCdEf123';
 const CLIENT_ID = '1example23456789abcdefghij';
 const EMAIL = 'sample.teammate@example.com';
 const COLLEAGUE = 'sample.colleague@example.com';
+// An organization's AWS access portal, as IAM Identity Center's sample identity store id makes it.
+const PORTAL = 'https://d-1234567890.awsapps.com/start';
 
 /**
  * One request as API Gateway's HTTP API hands it to a Lambda proxy integration: payload format 2.0, the $default
@@ -60,14 +62,16 @@ const ENV = {
 
 /**
  * An app with notes in memory, a user pool that holds `users`, an inbox of the codes it sends, a clock the test can
- * move, every log line kept, and a count of each Cognito call.
+ * move, every log line kept, a count of each Cognito call, and an access portal (`portal`, or null for none) that keeps
+ * each account it is asked about.
  */
-function setup({ env = ENV, local = false, store = memoryStore(), users = [EMAIL], cognito: wrap = (c) => c } = {}) {
-  const t = { clock: Date.UTC(2026, 10, 27, 12), logs: [], inbox: [], calls: {} };
+function setup({ env = ENV, local = false, store = memoryStore(), users = [EMAIL], cognito: wrap = (c) => c, portal = PORTAL } = {}) {
+  const t = { clock: Date.UTC(2026, 10, 27, 12), logs: [], inbox: [], calls: {}, portalAsks: [] };
   t.pool = localCognito({ region: 'us-east-2', poolId: POOL_ID, clientId: CLIENT_ID, users, now: () => t.clock, send: (to, code) => t.inbox.push({ to, code }) });
   const counted = Object.fromEntries(Object.entries(t.pool).map(([k, v]) => [k, typeof v === 'function' ? (...a) => { t.calls[k] = (t.calls[k] ?? 0) + 1; return v(...a); } : v]));
   t.store = store;
-  t.app = createApp({ env, local, store, now: () => t.clock, log: (line) => t.logs.push(line), cognito: wrap(counted) });
+  const asked = async (account) => { t.portalAsks.push(account); return portal; };
+  t.app = createApp({ env, local, store, now: () => t.clock, log: (line) => t.logs.push(line), cognito: wrap(counted), portal: asked });
   t.access = null;
   t.refresh = null;
   t.answers = [];
@@ -698,7 +702,7 @@ test('export comes in pages of 100 that join into the whole file, each read at h
 });
 
 
-test('"where it runs" names the account, Region, function, table and user pool, and nothing secret', async () => {
+test('"where it runs" names the account, Region, function, table, user pool and access portal, and nothing secret', async () => {
   const t = setup();
   await t.signIn();
   const res = await t.call('GET', '/api/where');
@@ -711,12 +715,36 @@ test('"where it runs" names the account, Region, function, table and user pool, 
     function: 'shared-notes-app',
     table: 'shared-notes-notes',
     userPool: POOL_ID,
+    portal: PORTAL,
   });
   assert.ok(!res.body.includes(EMAIL) && !res.body.includes(t.access));
+  assert.deepEqual(t.portalAsks, ['123456789012'], 'the portal of the account the function runs in');
+  assert.match(res.headers['Server-Timing'], /^(cognito;dur=[\d.]+, )?sso;dur=[\d.]+, app;dur=[\d.]+$/, 'the lookup\'s time, for the page\'s request list');
 
   const local = setup({ local: true });
   await local.signIn();
   assert.deepEqual((await local.call('GET', '/api/where')).data, { local: true, version: 'v2' });
+  assert.deepEqual(local.portalAsks, [], 'a copy on this computer looks for no portal');
+});
+
+test('the access portal comes from AWS alone: nothing in the request changes it, none found reads as null, and no log line carries it', async () => {
+  const forged = 'https://portal.example.com/start';
+  const t = setup();
+  await t.signIn();
+  const headers = { 'x-portal': forged, 'x-access-portal': forged, referer: forged, origin: forged, 'x-forwarded-host': 'portal.example.com' };
+  for (const query of [`portal=${encodeURIComponent(forged)}`, `account=111122223333&portal=${encodeURIComponent(forged)}`]) {
+    const res = await t.call('GET', `/api/where?${query}`, { headers });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.portal, PORTAL, query);
+    assert.equal(res.data.account, '123456789012', query);
+  }
+  assert.deepEqual(t.portalAsks, ['123456789012', '123456789012'], 'asked only about the function\'s own account');
+  assert.ok(!JSON.stringify(t.logs).includes('d-1234567890') && !JSON.stringify(t.logs).includes('awsapps'), 'the log never carries the portal');
+
+  const none = setup({ portal: null });
+  await none.signIn();
+  const res = await none.call('GET', `/api/where?portal=${encodeURIComponent(forged)}`, { headers });
+  assert.equal(res.data.portal, null, 'none found: the page keeps its plain console links');
 });
 
 

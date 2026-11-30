@@ -307,17 +307,20 @@ test('the vendor can only read this stack, only through its own role and the cus
   assert.deepEqual(reader.RoleName, { 'Fn::Sub': '${AWS::StackName}-tofu-status-reader' });
 });
 
-test('the app may touch only its own logs and table: Cognito\'s sign-in calls take no AWS permission', () => {
+test('the app may touch only its own logs and table, and list IAM Identity Center instances for the access portal: Cognito\'s sign-in calls take no AWS permission', () => {
   const role = template({ version: 'v2' }).Resources.AppRole.Properties;
   assert.deepEqual(role.AssumeRolePolicyDocument.Statement, [{ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }]);
   assert.equal(role.ManagedPolicyArns, undefined);
   const statements = role.Policies.flatMap((p) => p.PolicyDocument.Statement);
-  assert.deepEqual(statements.map((s) => [s.Sid, s.Action, s.Resource]), [
-    ['OwnLogs', ['logs:CreateLogStream', 'logs:PutLogEvents'], { 'Fn::GetAtt': ['AppLogGroup', 'Arn'] }],
-    ['OwnTable', ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], { 'Fn::GetAtt': ['NotesTable', 'Arn'] }],
+  assert.deepEqual(statements, [
+    { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: { 'Fn::GetAtt': ['AppLogGroup', 'Arn'] } },
+    { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: { 'Fn::GetAtt': ['NotesTable', 'Arn'] } },
+    // The one call the access portal takes. ListInstances has no resource type and no condition key, so "*" is the
+    // narrowest resource AWS takes for it, and it is the only "*" here.
+    { Sid: 'AccessPortal', Effect: 'Allow', Action: 'sso:ListInstances', Resource: '*' },
   ]);
   assert.ok(!JSON.stringify(role).includes('cognito'), 'no Cognito permission at all');
-  assert.ok(statements.every((s) => s.Effect === 'Allow' && !JSON.stringify(s).includes('*')));
+  assert.ok(!JSON.stringify(statements.filter((s) => s.Sid !== 'AccessPortal')).includes('*'));
 });
 
 test('the table caps its reads and writes, keeps 35 days of backups, and says plainly that removal deletes it', () => {
@@ -479,10 +482,14 @@ test('the Terraform module makes the same app as the template, with the same tab
   assert.match(tf, new RegExp(`max_write_request_units\\s*=\\s*${MAX_WRITES}\\b`));
   assert.match(tf, new RegExp(`recovery_period_in_days\\s*=\\s*${BACKUP_DAYS}\\b`));
   assert.match(tf, /billing_mode\s*=\s*"PAY_PER_REQUEST"/);
-  for (const s of t.Resources.AppRole.Properties.Policies[0].PolicyDocument.Statement) {
+  // Every permission but the access portal's: the module's app (lambda.zip) is the build from before it, which looks
+  // up no portal, so the module grants no IAM Identity Center read at all.
+  for (const s of t.Resources.AppRole.Properties.Policies[0].PolicyDocument.Statement.filter((x) => x.Sid !== 'AccessPortal')) {
     const actions = [s.Action].flat().map((a) => `"${a}"`).join(', ');
     assert.ok(tf.includes(`Sid = "${s.Sid}", Effect = "Allow", Action = ${Array.isArray(s.Action) ? `[${actions}]` : actions}`), s.Sid);
   }
+  assert.ok(!/"sso:|identitystore:/.test(tf));
+  assert.ok(!readFileSync(new URL('./nuon/terraform/lambda.zip', import.meta.url)).includes('ListInstances'), 'its app looks up no portal');
   const fn = t.Resources.AppFunction.Properties;
   for (const [key, value] of Object.entries({ runtime: fn.Runtime, handler: fn.Handler, memory_size: fn.MemorySize, timeout: fn.Timeout })) {
     assert.match(tf, new RegExp(`${key}\\s*=\\s*"?${value}"?\\n`), key);

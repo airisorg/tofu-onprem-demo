@@ -3,8 +3,8 @@
 // One Lambda function answers everything: the page (page/) and a small JSON API over one DynamoDB table. Staff sign in
 // with their email: Cognito, in a user pool in the same account, emails them a one-time code, and the function swaps
 // that code for Cognito's tokens. The page then sends the access token with each request, and the function checks it
-// itself against the pool's public keys. Nothing here calls anything outside the account and its Region: DynamoDB,
-// and Cognito for sign-in and its keys.
+// itself against the pool's public keys. Nothing here calls anything outside the account: DynamoDB and Cognito in its
+// Region, and IAM Identity Center in any Region, for the AWS access portal the page's console links go through.
 //
 // Requests arrive as API Gateway's HTTP API sends them to a Lambda proxy integration, payload format 2.0, and each
 // answer goes back in that format's shape: { statusCode, headers, isBase64Encoded, body }. A Lambda function URL uses
@@ -66,6 +66,19 @@ const REGION_NAMES = {
   'ap-northeast-1': 'Asia Pacific (Tokyo)',
 };
 
+// Finding the AWS access portal (accessPortal): each call to IAM Identity Center gives up after this long, and there
+// are at most three rounds of calls, so "where it runs" answers within about 5 seconds even when AWS does not.
+const PORTAL_WAIT_MS = 1500;
+// AWS's commercial Regions, where an organization may keep IAM Identity Center. The portal's address (awsapps.com) is
+// theirs, so a function in another partition (AWS GovCloud, China) looks for none.
+const PORTAL_REGIONS = [
+  'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'ca-central-1', 'ca-west-1', 'mx-central-1', 'sa-east-1',
+  'eu-west-1', 'eu-west-2', 'eu-west-3', 'eu-central-1', 'eu-central-2', 'eu-north-1', 'eu-south-1', 'eu-south-2',
+  'af-south-1', 'il-central-1', 'me-south-1', 'me-central-1', 'ap-south-1', 'ap-south-2', 'ap-east-1', 'ap-east-2',
+  'ap-southeast-1', 'ap-southeast-2', 'ap-southeast-3', 'ap-southeast-4', 'ap-southeast-5', 'ap-southeast-6',
+  'ap-southeast-7', 'ap-northeast-1', 'ap-northeast-2', 'ap-northeast-3',
+];
+
 /** A failure the person can act on: the status code and the sentence the page shows. */
 class Refusal extends Error {
   constructor(status, message, headers = {}) {
@@ -76,8 +89,8 @@ class Refusal extends Error {
 }
 
 /**
- * The app. Tests and local.mjs pass their own store, Cognito and clock; in AWS everything comes from the environment
- * the template sets.
+ * The app. Tests and local.mjs pass their own store, Cognito, access portal and clock; in AWS everything comes from the
+ * environment the template sets.
  */
 function createApp({
   env = process.env,
@@ -85,6 +98,7 @@ function createApp({
   log = (line) => console.log(JSON.stringify(line)),
   store = dynamoStore({ table: env.TABLE_NAME, region: env.AWS_REGION }),
   cognito = cognitoClient({ region: env.AWS_REGION, poolId: env.USER_POOL_ID, clientId: env.USER_POOL_CLIENT_ID }),
+  portal = accessPortal({ region: env.AWS_REGION }),
   local = false,
 } = {}) {
   const version = env.APP_VERSION || 'v1';
@@ -221,7 +235,13 @@ function createApp({
         next: more && notes.length ? notes[notes.length - 1].id : null,
       });
     }, { auth: true }],
-    ['GET', /^\/api\/where$/, 'where', (r) => json(200, where(env, r.context, local, version)), { auth: true }],
+    // Where it runs, for the page's AWS panel. The access portal comes from AWS for the account the function runs in,
+    // never from the request: the page's console links go through it.
+    ['GET', /^\/api\/where$/, 'where', async (r) => {
+      const here = where(env, r.context, local, version);
+      if (!local) here.portal = await timed(r.trace, 'sso', () => portal(here.account));
+      return json(200, here);
+    }, { auth: true }],
   ];
 
   async function respond(request) {
@@ -607,6 +627,78 @@ async function getKeys(url) {
 }
 
 /**
+ * The AWS access portal of the organization this account belongs to (IAM Identity Center), such as
+ * https://d-1234567890.awsapps.com/start. A console link through it signs in to this account first; a console link
+ * alone opens in whichever account the browser is signed in to. IAM Identity Center's ListInstances answers in each
+ * Region with the instances kept there: the function's own Region is asked first, then us-east-1, then every other at
+ * once; a Region missing from that list still asks itself and us-east-1, and another partition asks none. Only the
+ * organization's instance counts: one this account owns itself (an account instance) cannot sign in to any AWS account,
+ * and two different portals name neither. The answer comes from AWS alone and is never logged. A portal found, or none
+ * when every Region answered, is kept for the life of the function's instance; when a Region did not answer in time,
+ * the lookup runs again after PORTAL_RETRY_MS. Null keeps the page's plain console links.
+ */
+function accessPortal({ region, load = () => require('@aws-sdk/client-sso-admin'), waitMs = PORTAL_WAIT_MS, regions = PORTAL_REGIONS, now = Date.now }) {
+  // One Region's answer: the organization portals it lists, or late when it did not answer in time.
+  async function inRegion(sdk, where, account) {
+    try {
+      const client = new sdk.SSOAdminClient({ region: where });
+      const out = await within(waitMs, (signal) => client.send(new sdk.ListInstancesCommand({}), { abortSignal: signal }));
+      if (!out) return { late: true };
+      return { portals: (out.Instances ?? []).filter((i) => i?.Status === 'ACTIVE' && /^\d{12}$/.test(i.OwnerAccountId ?? '')
+        && i.OwnerAccountId !== account && /^d-[0-9a-f]{10}$/.test(i.IdentityStoreId ?? '')).map((i) => `https://${i.IdentityStoreId}.awsapps.com/start`) };
+    } catch {
+      return { portals: [] }; // no permission there, or a Region this account has not turned on
+    }
+  }
+  async function lookup(account) {
+    if (!region || OTHER_PARTITION.test(region)) return { portal: null };
+    let sdk;
+    try { sdk = load(); } catch { return { portal: null }; } // from source there is no AWS SDK, and no portal
+    const asked = new Set();
+    let late = false;
+    for (const round of [[region], ['us-east-1'], regions]) {
+      const fresh = round.filter((r) => !asked.has(r));
+      fresh.forEach((r) => asked.add(r));
+      const answers = await Promise.all(fresh.map((r) => inRegion(sdk, r, account)));
+      late ||= answers.some((a) => a.late);
+      const found = new Set(answers.flatMap((a) => a.portals ?? []));
+      if (found.size === 1) return { portal: [...found][0] };
+      if (found.size > 1) return { portal: null }; // two different portals: name neither
+    }
+    return { portal: null, late };
+  }
+  // A found portal, or none found with every Region answering, is kept for the instance's life; none found while a
+  // Region did not answer in time is asked again after PORTAL_RETRY_MS.
+  let kept = null;
+  return async (account) => {
+    if (!/^\d{12}$/.test(account ?? '')) return null;
+    if (kept?.late && now() - kept.at >= PORTAL_RETRY_MS) kept = null;
+    if (!kept) {
+      const entry = { at: now(), late: false };
+      entry.answer = lookup(account).then((a) => { entry.late = Boolean(a.late); return a.portal; });
+      kept = entry;
+    }
+    return kept.answer;
+  };
+}
+// Regions of AWS's other partitions (GovCloud, China, the isolated ones, the European Sovereign Cloud): their portals are
+// not at awsapps.com.
+const OTHER_PARTITION = /^(us-gov|cn|us-iso[a-z]*|eu-iso[a-z]*|eusc)-/;
+const PORTAL_RETRY_MS = 10 * 60_000;
+
+/** What `call` answers within `ms`, or null: once the time is up, the call is cancelled and not waited for. */
+async function within(ms, call) {
+  const abort = new AbortController();
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => { resolve(null); abort.abort(); }, ms); });
+  try {
+    return await Promise.race([call(abort.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * The notes in one DynamoDB table. Every note sits under the same partition key, sorted by id (oldest first), so one
  * query reads them newest first. A team's notes fit easily: a partition holds 10 GB. One more item, under its own
  * partition key, counts the notes: each add and delete changes it in the same transaction as the note. Under a third
@@ -805,4 +897,6 @@ exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
 exports.cognitoClient = cognitoClient;
 exports.accessVerifier = accessVerifier;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, CODES_PER_DAY, MAX_EMAIL, MAX_TOKEN, KEYS_REREAD_MS, CLOCK_SKEW_S };
+exports.accessPortal = accessPortal;
+exports.PORTAL_REGIONS = PORTAL_REGIONS;
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, CODES_PER_DAY, MAX_EMAIL, MAX_TOKEN, KEYS_REREAD_MS, CLOCK_SKEW_S, PORTAL_WAIT_MS };

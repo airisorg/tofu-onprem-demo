@@ -73,7 +73,7 @@
     {
       "kind": "permissions",
       "title": "Check what the stack may do",
-      "body": "Each role the stack creates, who can use it, and what it may do. The notes page's web address is open to anyone; only the people in your Cognito user pool can sign in to it."
+      "body": "Each role the stack creates, who can use it, and what it may do. The notes page's web address is open to anyone; only the people in your Cognito user pool can sign in to it. The notes app may also look up your organization's AWS access portal, so its links to the AWS console sign you in to this account first."
     },
     {
       "kind": "launch",

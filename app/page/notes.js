@@ -436,6 +436,7 @@
     let w;
     try { w = await api('GET', '/api/where'); } catch { return; }
     const facts = $('[data-where]');
+    const parts = $('[data-where-parts]');
     const row = (label, value, small, link) => [
       el('dt', {}, label),
       el('dd', {}, el('span', { class: 'mono' }, value || '—'), small ? el('small', {}, small) : null,
@@ -454,20 +455,27 @@
     const enc = encodeURIComponent;
     const account = ok(/^\d{12}$/, w.account);
     const shown = account.replace(/^(\d{4})(\d{4})(\d{4})$/, '$1-$2-$3'); // as AWS's own account menu shows it
+    // AWS opens a console link in whichever account the browser is signed in to, and in another it says the part is
+    // not found (seen live, 11-30). A link through the organization's AWS access portal (IAM Identity Center), when the
+    // server found one, signs in to this account first; the portal asks which role when there is more than one.
+    const portal = account ? ok(/^https:\/\/d-[0-9a-f]{10}\.awsapps\.com\/start$/, w.portal) : '';
+    const open = (url) => (portal ? `${portal}/#/console?account_id=${account}&destination=${enc(url)}` : url);
     facts.replaceChildren(
       ...row('Account', shown, 'Your AWS account'),
       ...row('Region', region, w.regionName),
-      ...row('Notes', table, 'DynamoDB table', region && table ? consoleUrl(region, `dynamodbv2/home?region=${region}#item-explorer?table=${enc(table)}`) : null),
-      ...row('App', fn, 'Lambda function', region && fn ? consoleUrl(region, `lambda/home?region=${region}#/functions/${enc(fn)}`) : null),
-      ...row('Sign-in', pool, 'Cognito user pool: who may sign in', region && pool ? consoleUrl(region, `cognito/v2/idp/user-pools/${enc(pool)}/users?region=${region}`) : null),
       ...row('Version', w.version),
     );
-    for (const a of $$('a', facts)) a.prepend(svgUse('i-out'));
-    // AWS opens a console link in whichever account the browser is signed in to, and a link cannot name one. In another
-    // account, AWS says the part is not found (seen live, 11-30), so the panel says which account to be in.
+    parts.replaceChildren(
+      ...row('Notes', table, 'DynamoDB table', region && table ? open(consoleUrl(region, `dynamodbv2/home?region=${region}#item-explorer?table=${enc(table)}`)) : null),
+      ...row('App', fn, 'Lambda function', region && fn ? open(consoleUrl(region, `lambda/home?region=${region}#/functions/${enc(fn)}`)) : null),
+      ...row('Sign-in', pool, 'Cognito user pool: who may sign in', region && pool ? open(consoleUrl(region, `cognito/v2/idp/user-pools/${enc(pool)}/users?region=${region}`)) : null),
+    );
+    parts.hidden = false;
+    for (const a of $$('a', parts)) a.prepend(svgUse('i-out'));
+    // Just above the links, the account they open in.
     const note = $('[data-where-note]');
-    if (note && account) {
-      note.textContent = `Open these links while signed in to AWS account ${shown}.`;
+    if (account) {
+      note.textContent = portal ? `These links sign you in to AWS account ${shown} first.` : `Open these links while signed in to AWS account ${shown}.`;
       note.hidden = false;
     }
   }

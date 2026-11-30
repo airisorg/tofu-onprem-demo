@@ -3,7 +3,8 @@
 //   npm start                              then open the address it prints and sign in as you@example.com
 //   PORT=9000 NOTES_EMAIL=ada@example.com npm start
 //
-// The server is the same code that runs in Lambda (server.js); only the store and Cognito differ. Cognito is a
+// The server is the same code that runs in Lambda (server.js); only the store and Cognito differ, and there is no AWS
+// access portal for the panel's links to go through. Cognito is a
 // stand-in here (localCognito) that keeps the one person who may sign in, and prints each sign-in code in this
 // terminal where Cognito would email it. Its tokens are real JSON Web Tokens, signed with a key made at start, so the
 // app checks them exactly as it checks Cognito's.
@@ -183,6 +184,7 @@ export function serve({ port = Number(process.env.PORT ?? 8787), email = process
     env: { APP_VERSION: version, TEAM_NAME: process.env.TEAM_NAME ?? 'Our team' },
     store: memoryStore(),
     cognito: localCognito({ users: [email], send: (to, code) => log(`  Sign-in code for ${to}: ${code}  (Cognito emails it; here it prints)`) }),
+    portal: async () => null, // no AWS access portal on this computer
     local: true,
   });
   const server = http.createServer((req, res) => {

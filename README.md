@@ -154,8 +154,11 @@ that cannot run away.
 - **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
   must come from the page itself. Every input has a size limit, teams hold at most 5,000 notes, and unknown fields are
   refused.
-- **Permissions:** the app may read its own secret and write its own table and logs, nothing more. With
-  CloudFormation, the vendor may read this stack's setup status, settings, outputs and list of parts, nothing more
+- **Permissions:** with CloudFormation, the app may read and write its own table, write its own logs, and list IAM
+  Identity Center instances (`sso:ListInstances`) to find the AWS access portal its console links go through, nothing
+  more. ListInstances has no resource type, so its statement names `*`. With Nuon, the app may read its own secret and write its
+  own table and logs, nothing more. With CloudFormation, the vendor may read this stack's setup status, settings,
+  outputs and list of parts, nothing more
   (never the notes or the team code). With Nuon, Nuon's installer in the
   customer's account runs with AWS's AdministratorAccess so it can apply the vendor's updates, so the vendor's
   releases could read or change anything there; the onboarding page says so. `deploy/nuon/app.json` follows the

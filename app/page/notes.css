@@ -212,6 +212,7 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
 .facts dd small { display: block; color: var(--muted); font-size: 12px; }
 .facts a { display: inline-flex; align-items: center; gap: 3px; font-size: 12.5px; }
 .facts a svg { width: 13px; height: 13px; }
+.where-note { font-size: 13.5px; color: var(--ink); background: var(--accent-soft); border-radius: 8px; padding: 8px 10px; }
 .trace { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; font-size: 12.5px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
 .trace li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
 .trace li:last-child { border-bottom: 0; }

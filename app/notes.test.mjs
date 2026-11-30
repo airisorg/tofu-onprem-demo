@@ -167,6 +167,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     new FakeEl('dl', { 'data-where': '' }),
     new FakeEl('p', { 'data-where-lead': '' }),
     (() => { const p = new FakeEl('p', { 'data-where-note': '' }); p.hidden = true; return p; })(),
+    (() => { const dl = new FakeEl('dl', { 'data-where-parts': '' }); dl.hidden = true; return dl; })(),
     tplWrap,
   );
 
@@ -602,25 +603,73 @@ test('signing out forgets the tokens here and asks the server to revoke the refr
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false);
 });
 
-test('in AWS, the panel shows the account as AWS does, links each part in its Region, and says which account the links open in', async () => {
-  const WHERE = { local: false, version: 'v2', account: '123456789012', region: 'us-east-2', regionName: 'US East (Ohio)', function: 'shared-notes-app', table: 'shared-notes-notes', userPool: 'us-east-2_Example01' };
-  const env = domEnv({ notes: [], answer: (path) => (path === '/api/where' ? WHERE : undefined) });
+// The panel's three console links, each in the part's own Region, as the console names each page.
+const CONSOLE_LINKS = [
+  'https://us-east-2.console.aws.amazon.com/dynamodbv2/home?region=us-east-2#item-explorer?table=shared-notes-notes',
+  'https://us-east-2.console.aws.amazon.com/lambda/home?region=us-east-2#/functions/shared-notes-app',
+  'https://us-east-2.console.aws.amazon.com/cognito/v2/idp/user-pools/us-east-2_Example01/users?region=us-east-2',
+];
+const WHERE = { local: false, version: 'v2', account: '123456789012', region: 'us-east-2', regionName: 'US East (Ohio)', function: 'shared-notes-app', table: 'shared-notes-notes', userPool: 'us-east-2_Example01', portal: null };
+const all = (n) => [n, ...(n.children ?? []).flatMap(all)];
+/** The panel once /api/where answers `where`: its facts, the links' addresses, and the line beside them. */
+async function panel(where) {
+  const env = domEnv({ notes: [], answer: (path) => (path === '/api/where' ? where : undefined) });
   await settle();
-  const all = (n) => [n, ...(n.children ?? []).flatMap(all)];
-  const where = env.root.querySelector('[data-where]');
-  assert.ok(all(where).some((n) => n.textContent === '1234-5678-9012'), 'the account, dashed as in AWS\'s account menu');
-  const links = all(where).filter((n) => n.tagName === 'A').map((a) => a.getAttribute('href'));
-  assert.deepEqual(links, [
-    'https://us-east-2.console.aws.amazon.com/dynamodbv2/home?region=us-east-2#item-explorer?table=shared-notes-notes',
-    'https://us-east-2.console.aws.amazon.com/lambda/home?region=us-east-2#/functions/shared-notes-app',
-    'https://us-east-2.console.aws.amazon.com/cognito/v2/idp/user-pools/us-east-2_Example01/users?region=us-east-2',
-  ]);
+  const parts = env.root.querySelector('[data-where-parts]');
+  return {
+    facts: all(env.root.querySelector('[data-where]')).map((n) => n.textContent).filter(Boolean),
+    parts,
+    links: all(parts).filter((n) => n.tagName === 'A').map((a) => a.getAttribute('href')),
+    note: env.root.querySelector('[data-where-note]'),
+  };
+}
+
+test('in AWS, the panel shows the account as AWS does, links each part in its Region, and says which account the links open in', async () => {
+  const p = await panel(WHERE);
+  assert.ok(p.facts.includes('1234-5678-9012'), 'the account, dashed as in AWS\'s account menu');
+  assert.equal(p.parts.hidden, false);
+  assert.deepEqual(p.links, CONSOLE_LINKS, 'no access portal: the plain console links');
   // AWS opens a console link in whichever account the browser is signed in to; in another, it says "not found".
-  const note = env.root.querySelector('[data-where-note]');
-  assert.equal(note.hidden, false);
-  assert.equal(note.textContent, 'Open these links while signed in to AWS account 1234-5678-9012.');
+  assert.equal(p.note.hidden, false);
+  assert.equal(p.note.textContent, 'Open these links while signed in to AWS account 1234-5678-9012.');
 
   const local = domEnv({ notes: [] });
   await settle();
   assert.equal(local.root.querySelector('[data-where-note]').hidden, true, 'a copy on this computer has no AWS account to name');
+  assert.equal(local.root.querySelector('[data-where-parts]').hidden, true, 'and no AWS links');
+});
+
+test('with the organization\'s AWS access portal, each link signs in to this account first, then opens the same console page', async () => {
+  const portal = 'https://d-1234567890.awsapps.com/start';
+  const p = await panel({ ...WHERE, portal });
+  // IAM Identity Center's shortcut link: the portal, the account, and the console page URL-encoded. No role is named:
+  // the portal asks which, when the person has more than one.
+  assert.deepEqual(p.links, CONSOLE_LINKS.map((url) => `${portal}/#/console?account_id=123456789012&destination=${encodeURIComponent(url)}`));
+  for (const link of p.links) {
+    const query = new URLSearchParams(link.split('#/console?')[1]);
+    assert.deepEqual([...query.keys()], ['account_id', 'destination']);
+    assert.ok(CONSOLE_LINKS.includes(query.get('destination')), 'the destination reads back as the console page');
+  }
+  assert.equal(p.note.textContent, 'These links sign you in to AWS account 1234-5678-9012 first.');
+  // An answer that is not an AWS access portal's address is no portal: the plain links stay.
+  for (const odd of ['https://evil.example.com/start', 'javascript:alert(1)//d-1234567890.awsapps.com/start', 'https://d-1234567890.awsapps.com.example.com/start', 'http://d-1234567890.awsapps.com/start', '', 'https://evil.awsapps.com/start', 'https://d-1234567890.awsapps.com/start/x']) {
+    const q = await panel({ ...WHERE, portal: odd });
+    assert.deepEqual(q.links, CONSOLE_LINKS, odd);
+    assert.equal(q.note.textContent, 'Open these links while signed in to AWS account 1234-5678-9012.', odd);
+  }
+});
+
+test('with no account to name, the portal is not used and no line shows', async () => {
+  for (const account of ['', '12345678901x', '123456789012&role_name=x']) {
+    const p = await panel({ ...WHERE, account, portal: 'https://d-1234567890.awsapps.com/start' });
+    assert.deepEqual(p.links, CONSOLE_LINKS, account);
+    assert.equal(p.note.hidden, true, account);
+  }
+});
+
+test('the line that names the account sits just above the links, as plain text', () => {
+  const html = readFileSync(new URL('./page/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<dl class="facts" data-where><\/dl>\s*<p class="where-note" data-where-note hidden><\/p>\s*<dl class="facts" data-where-parts hidden><\/dl>/);
+  const css = readFileSync(new URL('./page/notes.css', import.meta.url), 'utf8');
+  assert.match(css, /\.where-note \{[^}]*color: var\(--ink\);/, 'not muted small print, which is easy to miss');
 });

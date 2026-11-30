@@ -484,8 +484,8 @@
   {
     "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
     "file": "app/server.js",
-    "from": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
-    "to": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${n.text}\\n`;"
+    "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+    "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
   },
   {
     "name": "export: the fence is three backticks, whatever runs of them the note holds",
@@ -1098,5 +1098,96 @@
     "file": "app/server.js",
     "from": "session: crypto.randomBytes(1206).toString('base64url') };",
     "to": "session: crypto.randomBytes(33).toString('base64url') };"
+  },
+  {
+    "name": "portal sham: a comment in the access portal lookup (harmless)",
+    "file": "app/server.js",
+    "from": "/** What `call` answers within `ms`, or null: once the time is up, the call is cancelled and not waited for. */",
+    "to": "/** What `call` answers within `ms`, or null: once the time is up, the call is cancelled and nobody waits for it. */",
+    "harmless": true
+  },
+  {
+    "name": "a link through the access portal no longer names the account, so it does not switch to it",
+    "file": "app/page/notes.js",
+    "from": "?account_id=${account}&destination=",
+    "to": "?destination="
+  },
+  {
+    "name": "the console links skip the access portal even when the server found one",
+    "file": "app/page/notes.js",
+    "from": "const open = (url) => (portal ? `${portal}/#/console?account_id=${account}&destination=${enc(url)}` : url);",
+    "to": "const open = (url) => url;"
+  },
+  {
+    "name": "the access portal is taken from the request's query, not from AWS",
+    "file": "app/server.js",
+    "from": "if (!local) here.portal = await timed(r.trace, 'sso', () => portal(here.account));",
+    "to": "if (!local) here.portal = new URLSearchParams(r.event?.rawQueryString ?? '').get('portal') ?? await timed(r.trace, 'sso', () => portal(here.account));"
+  },
+  {
+    "name": "the access portal is taken from a request header, not from AWS",
+    "file": "app/server.js",
+    "from": "if (!local) here.portal = await timed(r.trace, 'sso', () => portal(here.account));",
+    "to": "if (!local) here.portal = r.event?.headers?.['x-portal'] ?? await timed(r.trace, 'sso', () => portal(here.account));"
+  },
+  {
+    "name": "the access portal lookup has no timeout, so a Region that never answers holds the request",
+    "file": "app/server.js",
+    "from": "timer = setTimeout(() => { resolve(null); abort.abort(); }, ms);",
+    "to": ""
+  },
+  {
+    "name": "the access portal permission covers every IAM Identity Center list call, not only ListInstances",
+    "file": "deploy/cloudformation/template.mjs",
+    "from": "Action: 'sso:ListInstances', Resource: '*' }",
+    "to": "Action: 'sso:List*', Resource: '*' }"
+  },
+  {
+    "name": "with no access portal found, the plain console links are lost",
+    "file": "app/page/notes.js",
+    "from": "&destination=${enc(url)}` : url);",
+    "to": "&destination=${enc(url)}` : null);"
+  },
+  {
+    "name": "the access portal lookup takes an account instance, which signs in to no AWS account",
+    "file": "app/server.js",
+    "from": "&& i.OwnerAccountId !== account &&",
+    "to": "&&"
+  },
+  {
+    "name": "the access portal is not kept: every request asks AWS again",
+    "file": "app/server.js",
+    "from": "    if (!kept) {",
+    "to": "    if (true) {"
+  },
+  {
+    "name": "the access portal is logged",
+    "file": "app/server.js",
+    "from": "if (found.size === 1) return { portal: [...found][0] };",
+    "to": "if (found.size === 1) { console.log(JSON.stringify({ portal: [...found][0] })); return { portal: [...found][0] }; }"
+  },
+  {
+    "name": "two different portals: the first one wins",
+    "file": "app/server.js",
+    "from": "if (found.size === 1) return",
+    "to": "if (found.size >= 1) return"
+  },
+  {
+    "name": "a late answer is kept for the instance life",
+    "file": "app/server.js",
+    "from": "    if (kept?.late && now() - kept.at >= PORTAL_RETRY_MS) kept = null;\n",
+    "to": ""
+  },
+  {
+    "name": "a function in a Region not on the list looks for no portal",
+    "file": "app/server.js",
+    "from": "if (!region || OTHER_PARTITION.test(region)) return { portal: null };",
+    "to": "if (!regions.includes(region)) return { portal: null };"
+  },
+  {
+    "name": "a late call is cancelled before it answers null, so late reads as refused",
+    "file": "app/server.js",
+    "from": "timer = setTimeout(() => { resolve(null); abort.abort(); }, ms);",
+    "to": "timer = setTimeout(() => { abort.abort(); resolve(null); }, ms);"
   }
 ]
