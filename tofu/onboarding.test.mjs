@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
-import { DEFAULT_RATE, MAX_RATE, template } from '../deploy/cloudformation/template.mjs';
-import { mostPerMonth, nuonFixed, PRICES, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
+import { DEFAULT_RATE, MAX_RATE, SENDER_WAIT_MINUTES, template } from '../deploy/cloudformation/template.mjs';
+import { mostPerMonth, nuonFixed, PRICES, setupWait, throttled, TYPICAL, typicalMonth, unthrottled } from '../deploy/cost.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const cfn = JSON.parse(read('./onboarding.cloudformation.json'));
@@ -50,7 +50,10 @@ test('the settings ask the AWS admin\'s email last, prefilled with nothing, and 
   const admin = fields.at(-1);
   assert.deepEqual([admin.label, admin.default], ['Your email', '']);
   assert.match(admin.help, /you sign in/i);
-  assert.match(admin.help, /AWS emails it a link to confirm it/, 'the SES confirmation email the stack makes AWS send');
+  // The stack makes AWS email the address a link, and makes the user pool only once it is opened. The page and AWS's
+  // own form say so in the same words.
+  const link = 'AWS emails it a link during setup: setup finishes once you open it.';
+  assert.ok(admin.help.includes(link) && template({ version: 'v2', appCode: '' }).Parameters.AdminEmail.Description.includes(link), admin.help);
   assert.match(admin.help, /Use your work email\./);
   // Nowhere but the team step does the page call the person "your AWS admin": the setup steps speak to them.
   for (const s of cfn.steps.filter((x) => x.kind !== 'team')) for (const text of [s.body, ...(s.fields ?? []).map((x) => x.help)]) assert.ok(!/your AWS admin/i.test(text ?? ''), text);
@@ -126,6 +129,16 @@ test('the ceilings count the codes: 20 people, each sent every code an address m
   // Without the cap, one address alone could ask at the throttle all month: hundreds of dollars of email. With it, the
   // emails stay a dollar or so.
   assert.ok(at3.parts.email < 2, `the email ceiling is bounded: ${at3.parts.email}`);
+});
+
+test('the setup\'s wait for the link costs under a cent, once: a typical month has none of it, and every CloudFormation ceiling counts it', () => {
+  const wait = setupWait();
+  // SENDER_WAIT_MINUTES and a minute more at 128 MB, in 15-minute runs that each hand on with a minute left.
+  assert.deepEqual([wait.seconds, wait.runs], [(SENDER_WAIT_MINUTES + 1) * 60, 4]);
+  assert.ok(wait.usd < 0.01, `${wait.usd}`);
+  assert.ok(step(cfn, 'cost').body.includes('Setup adds under a cent, once, while it waits for you to open the link AWS emails you.'));
+  for (const bound of [throttled(DEFAULT_RATE), unthrottled(10), unthrottled(1000)]) assert.equal(mostPerMonth(bound).parts.setupWait, Math.round(wait.usd * 100) / 100);
+  assert.equal(mostPerMonth(throttled(DEFAULT_RATE), PRICES, { signIn: 'team code' }).parts.setupWait, undefined, 'the Nuon module makes no user pool, so it waits for no link');
 });
 
 test('the ceilings count what the throttle leaves open: each request may run the whole timeout, and API Gateway bills a large one more than once', () => {
@@ -208,6 +221,10 @@ test('the files say what the ceilings leave out, what choosing no throttle risks
 test('the texts promise only what happens: no progress while AWS builds, every step of AWS\'s update, and what the vendor could read', () => {
   // The status job reads every 5 minutes and AWS builds in about 2, so the page often goes straight to running.
   assert.ok(!/progress/i.test(step(cfn, 'launch').body), step(cfn, 'launch').body);
+  // Setup waits at most SENDER_WAIT_MINUTES for the link AWS emails, so the launch step gives that time. By the use
+  // step the link has been opened, so that step does not ask for it.
+  assert.ok(step(cfn, 'launch').body.endsWith(`AWS then emails that address a link. Open it within ${SENDER_WAIT_MINUTES} minutes: setup waits for it.`), step(cfn, 'launch').body);
+  assert.ok(!/email from Amazon Web Services|its link/.test(step(cfn, 'use').body), step(cfn, 'use').body);
   const updates = step(cfn, 'updates');
   assert.ok(updates.body.includes('Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.'), 'the step AWS refuses an update without');
   assert.equal(updates.items.find((i) => i.kind === 'console').label, 'Open the stack in AWS', 'the console opens the stack, not its update');

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { localCognito, memoryStore } from './local.mjs';
 
@@ -183,17 +184,41 @@ test('an expired code is refused, and a new one works', async () => {
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
 });
 
-test('a colleague not invited gets no code and is told whom to ask; once added, they can sign in', async () => {
+// Cognito hides who is in the pool, so an answer that differed for an address it sends nothing to would tell anyone who
+// is. The page says a code went out if the address can sign in, and whom to ask when none comes.
+test('a colleague not invited gets no code and the same answer as one who gets a code; once added, they can sign in', async () => {
   const t = setup();
+  const invited = await t.askCode();
   const res = await t.askCode(COLLEAGUE);
-  assert.equal(res.statusCode, 403);
-  assert.equal(res.data.error, "That email can't sign in to these notes. If it should, ask whoever looks after Shared notes in your AWS account to add it.");
-  assert.equal(t.inbox.length, 0, 'no code was sent');
-  assert.equal(res.data.challenge, undefined);
-  assert.equal(t.store.codesKept(), 0, 'and their address leaves nothing in the table');
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(Object.keys(res.data).sort(), Object.keys(invited.data).sort(), 'the same answer as for a code sent');
+  assert.equal(res.data.to, 's***@e***');
+  assert.equal(typeof res.data.challenge, 'string');
+  assert.equal(t.inbox.length, 1, 'only the invited address was sent a code');
+  assert.equal(t.store.codesKept(), 1, "and only its code is counted: the colleague's address leaves nothing in the table");
+  // A code typed for the step that opens nothing is refused as a code, never a server error.
+  assert.equal((await t.call('POST', '/api/session', { body: { challenge: res.data.challenge, code: '12345678' }, token: null })).statusCode, 401);
   t.pool.invite(COLLEAGUE); // the AWS admin adds them in Cognito
   await t.signIn(COLLEAGUE);
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
+});
+
+test("Cognito's other answers for an address it sends no code to read the same, never as a server error", async () => {
+  // For an address not in the pool, Cognito made up a different state per address, live on 11-30: a code step, a choice
+  // of sign-in (NoEmailCode here), and "PasswordResetRequiredException: Password reset required for the user".
+  for (const name of ['PasswordResetRequiredException', 'NoEmailCode', 'UserNotConfirmedException', 'UserNotFoundException', 'NotAuthorizedException']) {
+    const t = setup({ cognito: (c) => ({ ...c, startSignIn: async () => { throw Object.assign(new Error('Password reset required for the user'), { name }); } }) });
+    const res = await t.askCode();
+    assert.equal(res.statusCode, 200, name);
+    assert.deepEqual(Object.keys(res.data).sort(), ['challenge', 'to'], name);
+    assert.equal(res.data.to, 's***@e***', name);
+    assert.ok(res.data.challenge.length >= 2000, `${name}: the step is as long as one with Cognito's own session`);
+    assert.equal(t.inbox.length, 0, `${name}: no code was sent`);
+    assert.equal(t.store.codesKept(), 0, `${name}: none is counted`);
+  }
+  // Anything else is still the server's own failure, and said as one.
+  const odd = setup({ cognito: (c) => ({ ...c, startSignIn: async () => { throw Object.assign(new Error('internal'), { name: 'InternalErrorException' }); } }) });
+  assert.equal((await odd.askCode()).statusCode, 500);
 });
 
 test('a person removed from the pool cannot renew their sign-in, and their access ends within the hour', async () => {
@@ -204,7 +229,9 @@ test('a person removed from the pool cannot renew their sign-in, and their acces
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 200, 'the access token already given works until it expires');
   t.clock += 60 * 60_000;
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 401);
-  assert.equal((await t.askCode()).statusCode, 403, 'and no new code is sent');
+  const before = t.inbox.length;
+  assert.equal((await t.askCode()).statusCode, 200, 'answered as anyone is');
+  assert.equal(t.inbox.length, before, 'and no new code is sent');
 });
 
 test('the refresh token renews access for the page; signing out revokes it', async () => {
@@ -295,7 +322,7 @@ test('an address may ask for 10 codes a day: the next waits for tomorrow, and no
   t.clock += 3600 * 1000;
   assert.equal((await t.askCode()).statusCode, 200, 'a new day');
   // Codes that never went out are not counted: an address with no sign-in can ask as often as it likes, and costs nothing.
-  for (let i = 0; i < 30; i += 1) assert.equal((await t.askCode('nobody@example.com')).statusCode, 403);
+  for (let i = 0; i < 30; i += 1) assert.equal((await t.askCode('nobody@example.com')).statusCode, 200);
   assert.equal(t.store.codesKept(), 2);
 });
 
@@ -317,7 +344,7 @@ test('no page, answer or log line holds a code, an address, a token or the sign-
   for (const value of [code, EMAIL, COLLEAGUE]) assert.ok(!page.includes(value), 'page');
   // The code goes to Cognito and nowhere else: no answer sends it back.
   for (const out of t.answers) assert.ok(!String(out.body).includes(code), out.body.slice(0, 80));
-  assert.deepEqual(t.logs.map((l) => [l.route, l.status]), [['sign-in', 200], ['session-start', 200], ['session-start', 401], ['sign-in', 403], ['list', 200], ['refresh', 200], ['sign-out', 204], ['page', 200]]);
+  assert.deepEqual(t.logs.map((l) => [l.route, l.status]), [['sign-in', 200], ['session-start', 200], ['session-start', 401], ['sign-in', 200], ['list', 200], ['refresh', 200], ['sign-out', 204], ['page', 200]]);
   assert.equal(typeof t.logs[0].cognito_ms, 'number');
   // An error Cognito words with the address or the code keeps its words in the log with those taken out.
   const loud = setup({ cognito: (c) => ({ ...c, startSignIn: async (email) => { throw Object.assign(new Error(`1 validation error detected: Value '${email}' at 'userName' failed; code 12345678; token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0`), { name: 'InvalidParameterException' }); } }) });
@@ -806,4 +833,30 @@ test('the page inlines its stylesheet and script, and the content policy allows 
     'form-action': "'self'",
     'frame-ancestors': "'none'",
   });
+});
+
+test('the page is served without the lines of its script that are only a comment, and none of those lines is inside a string', async () => {
+  const source = readFileSync(new URL('./page/notes.js', import.meta.url), 'utf8');
+  // Walk the source as JavaScript reads it: a comment-only line inside a template literal would be text, not a comment.
+  let state = null;
+  const insideText = [];
+  for (let i = 0, line = 1; i < source.length; i += 1) {
+    const c = source[i];
+    if (c === '\n') line += 1;
+    if (state === null) {
+      if (source.startsWith('//', i)) { const end = source.indexOf('\n', i); i = (end < 0 ? source.length : end) - 1; continue; }
+      if (source.startsWith('/*', i)) { const end = source.indexOf('*/', i); line += source.slice(i, end).split('\n').length - 1; i = end + 1; continue; }
+      if (c === "'" || c === '"' || c === '`') state = c;
+    } else if (c === '\\') i += 1;
+    else if (c === state) state = null;
+    else if (state === '`' && c === '\n' && /^\s*\/\//.test(source.slice(i + 1, i + 200))) insideText.push(line);
+  }
+  assert.equal(state, null, 'the walk ends outside any string');
+  assert.deepEqual(insideText, [], 'no comment-only line sits inside a template literal');
+  const t = setup();
+  const page = gunzipSync(Buffer.from((await t.call('GET', '/')).body, 'base64')).toString('utf8');
+  const script = /<script>([\s\S]*)<\/script>/.exec(page)[1];
+  assert.ok(script.split('\n').every((l) => !/^\s*\/\//.test(l)), 'no comment-only line is sent');
+  assert.ok(source.split('\n').some((l) => /^\s*\/\//.test(l)), 'while the source keeps them');
+  assert.equal(script, source.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'), 'and nothing else changes');
 });

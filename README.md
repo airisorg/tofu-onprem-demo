@@ -54,6 +54,15 @@ The customer chooses two settings: the team name, and how many requests a second
 (3, or 0 for no throttle; see *Cost*). The setting keeps its first name, `MaxConcurrentRequests`, from when it capped
 requests at once. `TofuStatusExternalId` is filled in by the setup link.
 
+**The sign-in email.** Cognito sends each sign-in code through SES in the customer's account, from the AWS admin's
+address. SES sends from an address only once its owner opens the link AWS emails it, and Cognito will not make a pool
+that sends from an unconfirmed address, so setup waits for that link: a setup-only function checks every 10 seconds
+and, after 50 minutes, stops setup with a plain reason. While the account is in SES's sandbox, codes reach only
+confirmed addresses, until AWS gives the account production access. A live install's codes were quarantined: the
+address's domain publishes DMARC `p=quarantine`, and SES signs as amazonses.com, which does not match it. In
+production, send from a domain identity with Easy DKIM records in the customer's DNS; Cognito made a pool with one
+before it was confirmed, so setup need not wait.
+
 **With Nuon** (about 25 minutes). The customer's admin creates Nuon's setup stack. It starts an installer machine
 in their account, which builds the same app from `deploy/nuon/terraform` and later applies the vendor's updates. The
 installer machine and its network run all the time, so this path costs more (see *Cost*). The module still gives the
@@ -154,7 +163,7 @@ that cannot run away.
 - **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
   point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
 
-`npm test` runs the tests. `npm run prove` breaks each of 132 rules above on purpose, one at a time, in a copy of
+`npm test` runs the tests. `npm run prove` breaks each of 174 rules above on purpose, one at a time, in a copy of
 this repo, and checks that a test fails each time. It takes a few minutes.
 
 ## Samples only

@@ -37,7 +37,7 @@
   <form class="signin-card" data-form="code" novalidate hidden>
     <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
     <h1>Check your email</h1>
-    <p data-code-sent>We emailed you a code.</p>
+    <p data-code-sent>If that email can sign in, we emailed it a code.</p>
     <label class="field">
       <span>Code</span>
       <input name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength="12" required>
@@ -45,6 +45,7 @@
     <p class="error" data-error="code" role="alert" hidden></p>
     <button type="submit" class="primary">Open notes</button>
     <button type="button" class="ghost" data-restart>Use another email, or get a new code</button>
+    <p class="hint">No email? Check Spam, then ask whoever set up Shared notes to add you.</p>
   </form>
 </main>
 
@@ -105,6 +106,7 @@
       </div>
       <p class="where-lead" data-where-lead>Your notes are kept in a DynamoDB table in your own AWS account. This page and its API run there too, as one Lambda function.</p>
       <dl class="facts" data-where></dl>
+      <p class="fine" data-where-note hidden></p>
       <h3>Recent requests</h3>
       <ol class="trace" data-trace><li class="trace-empty">Requests to your account show here.</li></ol>
       <p class="fine">Each line is one request from this browser to your account. The server's own timings come from its Server-Timing header.</p>

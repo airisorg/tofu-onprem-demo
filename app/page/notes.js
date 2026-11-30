@@ -180,7 +180,8 @@
     $('[data-form="signin"]').hidden = true;
     const form = $('[data-form="code"]');
     form.hidden = false;
-    $('[data-code-sent]').textContent = `We emailed a code to ${to}. It works for a few minutes.`;
+    // The server answers the same whether or not a code went out (Cognito does not say who is in the pool).
+    $('[data-code-sent]').textContent = to ? `If ${to} can sign in, we emailed it a code. It works for a few minutes.` : 'If that email can sign in, we emailed it a code.';
     showError('code', '');
     $('input', form).value = '';
     $('input', form).focus();
@@ -451,8 +452,10 @@
     const fn = ok(/^[A-Za-z0-9_-]{1,64}$/, w.function);
     const pool = ok(/^[a-z]{2}(-[a-z]+)+-\d_[A-Za-z0-9]{1,100}$/, w.userPool);
     const enc = encodeURIComponent;
+    const account = ok(/^\d{12}$/, w.account);
+    const shown = account.replace(/^(\d{4})(\d{4})(\d{4})$/, '$1-$2-$3'); // as AWS's own account menu shows it
     facts.replaceChildren(
-      ...row('Account', ok(/^\d{12}$/, w.account), 'Your AWS account'),
+      ...row('Account', shown, 'Your AWS account'),
       ...row('Region', region, w.regionName),
       ...row('Notes', table, 'DynamoDB table', region && table ? consoleUrl(region, `dynamodbv2/home?region=${region}#item-explorer?table=${enc(table)}`) : null),
       ...row('App', fn, 'Lambda function', region && fn ? consoleUrl(region, `lambda/home?region=${region}#/functions/${enc(fn)}`) : null),
@@ -460,6 +463,13 @@
       ...row('Version', w.version),
     );
     for (const a of $$('a', facts)) a.prepend(svgUse('i-out'));
+    // AWS opens a console link in whichever account the browser is signed in to, and a link cannot name one. In another
+    // account, AWS says the part is not found (seen live, 11-30), so the panel says which account to be in.
+    const note = $('[data-where-note]');
+    if (note && account) {
+      note.textContent = `Open these links while signed in to AWS account ${shown}.`;
+      note.hidden = false;
+    }
   }
 
   function svgUse(id) {

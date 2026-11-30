@@ -64,7 +64,7 @@
         {
           "param": "AdminEmail",
           "label": "Your email",
-          "help": "You sign in to the notes page with it first, and the team's sign-in codes are sent from it. AWS emails it a link to confirm it: open that link after you create the stack. Use your work email.",
+          "help": "You sign in to the notes page with it first, and the team's sign-in codes come from it. AWS emails it a link during setup: setup finishes once you open it. Use your work email.",
           "default": "",
           "pattern": "^$|^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$"
         }
@@ -78,13 +78,13 @@
     {
       "kind": "launch",
       "title": "Create the stack in AWS",
-      "body": "AWS opens with your settings filled in. Check your email address, check the box about IAM resources with custom names, then choose Create stack. AWS then emails that address a link to confirm it for Amazon SES: open it, or no sign-in code can be sent.",
+      "body": "AWS opens with your settings filled in. Check your email address, check the box about IAM resources with custom names, then choose Create stack. AWS then emails that address a link. Open it within 50 minutes: setup waits for it.",
       "button": "Create stack in AWS"
     },
     {
       "kind": "use",
       "title": "Use Shared notes",
-      "body": "First open the email from Amazon Web Services and choose its link: SES can then send sign-in codes from your address. Then open the notes page and sign in with your email. You add colleagues in your Cognito user pool. While your account is in SES's sandbox, codes reach only confirmed addresses: yours, and any you confirm in SES. To reach everyone, ask AWS for production access.",
+      "body": "Open the notes page and sign in with your email. You add colleagues in your Cognito user pool. While your account is in SES's sandbox, codes reach only confirmed addresses: yours, and any you confirm in SES. To reach everyone, ask AWS for production access.",
       "items": [
         {
           "kind": "link",
@@ -162,7 +162,7 @@
     {
       "kind": "cost",
       "title": "Your AWS cost",
-      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.49 a month. Limits on requests, on the table, on the number of notes and on sign-in codes cap the rest.",
+      "body": "AWS bills your account for what the stack runs; Tofu test vendor's own price is separate. A team of 20 costs about $0.49 a month. Setup adds under a cent, once, while it waits for you to open the link AWS emails you. Limits on requests, on the table, on the number of notes and on sign-in codes cap the rest.",
       "lines": [
         {
           "label": "Sign-in (Amazon Cognito, Essentials plan)",
@@ -202,7 +202,7 @@
       ],
       "ceiling": {
         "label": "Most it can cost with the throttle at 3 a second: every part busy at its limit all month, the table full, 20 people",
-        "usd_per_month": 562.47,
+        "usd_per_month": 562.48,
         "with": "with the throttle at 3 requests a second"
       },
       "other_ceilings": [

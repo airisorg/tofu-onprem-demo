@@ -360,7 +360,8 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     statuses.push(out.statusCode);
     assert.ok(wire(out) <= ANSWER_BYTES, `${method} ${path}: ${wire(out)} bytes`);
   }
-  assert.deepEqual(statuses, [200, 200, 403, 200, 200, 200, 200, 200, 404, 404, 405, 400, 413, 404, 404, 200, 200, 204]);
+  // An address with no sign-in is answered as one with a sign-in (Cognito does not say who is in the pool).
+  assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 200, 200, 404, 404, 405, 400, 413, 404, 404, 200, 200, 204]);
 
   // The most bytes a character takes in the table is 4 (an emoji). In JSON a quote mark, a backslash, a tab or a line
   // break takes 2 for its 1 in the table. The shortest notes are the ones their ids and times add the most to.

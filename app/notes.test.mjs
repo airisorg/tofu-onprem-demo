@@ -46,6 +46,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
       }
     }
     replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+    prepend(...nodes) { const after = this.children; this.children = []; this.append(...nodes); this.children.push(...after); }
     replaceWith(node) {
       const p = this.parentElement;
       if (!p) return;
@@ -165,6 +166,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     new FakeEl('ol', { 'data-trace': '' }),
     new FakeEl('dl', { 'data-where': '' }),
     new FakeEl('p', { 'data-where-lead': '' }),
+    (() => { const p = new FakeEl('p', { 'data-where-note': '' }); p.hidden = true; return p; })(),
     tplWrap,
   );
 
@@ -177,6 +179,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     title: '',
     visibilityState: 'visible',
     createElement: (tag) => new FakeEl(tag),
+    createElementNS: (_ns, tag) => new FakeEl(tag),
     createTextNode: (text) => ({ nodeType: 3, textContent: text }),
     querySelector: (sel) => {
       if (sel === '.note [data-edit-text], .note .confirm-row') {
@@ -528,7 +531,8 @@ test('the code step: a wrong code says why and empties the field; the right one 
   const code = env.root.querySelector('[data-form="code"]');
   assert.equal(code.hidden, false);
   assert.equal(email.hidden, true);
-  assert.equal(env.root.querySelector('[data-code-sent]').textContent, 'We emailed a code to s***@e***. It works for a few minutes.');
+  // The server answers the same whether or not a code went out, so the page says a code went out only if it could.
+  assert.equal(env.root.querySelector('[data-code-sent]').textContent, 'If s***@e*** can sign in, we emailed it a code. It works for a few minutes.');
   code.code = code.querySelector('input');
   code.code.value = '1111 2222';
   code.listeners.submit[0]({ target: code, preventDefault: () => {} });
@@ -596,4 +600,27 @@ test('signing out forgets the tokens here and asks the server to revoke the refr
   assert.equal(env.storage.has('shared-notes:sign-in'), false);
   assert.deepEqual(sent.at(-1), { m: 'POST', p: '/api/sign-out', b: { refresh: 'sample-refresh-token' } });
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false);
+});
+
+test('in AWS, the panel shows the account as AWS does, links each part in its Region, and says which account the links open in', async () => {
+  const WHERE = { local: false, version: 'v2', account: '123456789012', region: 'us-east-2', regionName: 'US East (Ohio)', function: 'shared-notes-app', table: 'shared-notes-notes', userPool: 'us-east-2_Example01' };
+  const env = domEnv({ notes: [], answer: (path) => (path === '/api/where' ? WHERE : undefined) });
+  await settle();
+  const all = (n) => [n, ...(n.children ?? []).flatMap(all)];
+  const where = env.root.querySelector('[data-where]');
+  assert.ok(all(where).some((n) => n.textContent === '1234-5678-9012'), 'the account, dashed as in AWS\'s account menu');
+  const links = all(where).filter((n) => n.tagName === 'A').map((a) => a.getAttribute('href'));
+  assert.deepEqual(links, [
+    'https://us-east-2.console.aws.amazon.com/dynamodbv2/home?region=us-east-2#item-explorer?table=shared-notes-notes',
+    'https://us-east-2.console.aws.amazon.com/lambda/home?region=us-east-2#/functions/shared-notes-app',
+    'https://us-east-2.console.aws.amazon.com/cognito/v2/idp/user-pools/us-east-2_Example01/users?region=us-east-2',
+  ]);
+  // AWS opens a console link in whichever account the browser is signed in to; in another, it says "not found".
+  const note = env.root.querySelector('[data-where-note]');
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, 'Open these links while signed in to AWS account 1234-5678-9012.');
+
+  const local = domEnv({ notes: [] });
+  await settle();
+  assert.equal(local.root.querySelector('[data-where-note]').hidden, true, 'a copy on this computer has no AWS account to name');
 });

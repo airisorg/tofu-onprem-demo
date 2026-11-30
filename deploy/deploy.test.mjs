@@ -13,7 +13,7 @@ import { bundle } from '../app/bundle.mjs';
 import { localCognito, memoryStore } from '../app/local.mjs';
 import { OUTPUTS } from './build.mjs';
 import { bucketProblems, fingerprint } from './cloudformation/release.mjs';
-import { ACCESS_MINUTES, ADMIN_EMAIL_PATTERN, BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, REFRESH_DAYS, SAMPLE_CONNECTOR_ROLE_ARN, SIGN_IN_MINUTES, template, VERSIONS } from './cloudformation/template.mjs';
+import { ACCESS_MINUTES, ADMIN_EMAIL_PATTERN, BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, REFRESH_DAYS, SAMPLE_CONNECTOR_ROLE_ARN, SENDER_WAIT_CODE, SENDER_WAIT_MINUTES, SIGN_IN_MINUTES, template, VERSIONS } from './cloudformation/template.mjs';
 import { appConfig } from './nuon/nuon.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -59,7 +59,7 @@ function resolved(t, params) {
   return walk(t.Resources);
 }
 
-test('the template has the sixteen parts, and every part waits for the status reader', () => {
+test('the template has the twenty-one parts, and every part waits for the status reader', () => {
   const t = template({ version: 'v1', connectorRoleArn: CONNECTOR });
   const types = Object.fromEntries(Object.entries(t.Resources).map(([id, r]) => [id, r.Type]));
   assert.deepEqual(types, {
@@ -70,6 +70,11 @@ test('the template has the sixteen parts, and every part waits for the status re
     StaffAppClient: 'AWS::Cognito::UserPoolClient',
     AdminUser: 'AWS::Cognito::UserPoolUser',
     SenderIdentity: 'AWS::SES::EmailIdentity',
+    SenderWaitLogGroup: 'AWS::Logs::LogGroup',
+    SenderWaitRole: 'AWS::IAM::Role',
+    SenderWaitFunction: 'AWS::Lambda::Function',
+    SenderWaitHandover: 'AWS::IAM::RolePolicy',
+    SenderConfirmed: 'Custom::SenderConfirmed',
     AppLogGroup: 'AWS::Logs::LogGroup',
     AppRole: 'AWS::IAM::Role',
     AppFunction: 'AWS::Lambda::Function',
@@ -87,6 +92,8 @@ test('the template has the sixteen parts, and every part waits for the status re
   assert.deepEqual(t.Resources.AppFunction.DependsOn, ['StatusReaderRole', 'AppLogGroup']);
   assert.deepEqual(t.Resources.AppApiStage.DependsOn, ['StatusReaderRole', 'AppApiRoute'], 'the stage\'s first deployment holds the route');
   assert.deepEqual(t.Resources.StaffSignInBranding.DependsOn, ['StatusReaderRole', 'StaffSignInDomain']);
+  // Cognito refuses to make a pool whose sender nobody has confirmed: the second live install failed on it (11-30).
+  assert.deepEqual(t.Resources.StaffUserPool.DependsOn, ['StatusReaderRole', 'SenderConfirmed']);
   // The team code is gone, with everything that read it.
   const text = JSON.stringify(t);
   for (const gone of ['SecretsManager', 'secretsmanager', 'TeamCode', 'TEAM_CODE', 'team code']) assert.ok(!text.includes(gone), gone);
@@ -178,6 +185,75 @@ test('the IT admin is made ahead with AdminEmail, already confirmed, and Cognito
   });
   assert.equal(t.Resources.AdminUser.Properties.TemporaryPassword, undefined, 'no password: a passwordless user');
   assert.deepEqual(t.Resources.SenderIdentity.Properties, { EmailIdentity: { Ref: 'AdminEmail' } });
+});
+
+test('the pool waits for the link AWS emails: a function only setup runs, which may read only this stack\'s sender and run itself again, and answers before CloudFormation stops waiting', () => {
+  const r = template({ version: 'v2' }).Resources;
+  // The sender the wait reads is the one the pool sends from.
+  const sender = { 'Fn::Sub': 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}' };
+  assert.deepEqual(r.StaffUserPool.Properties.EmailConfiguration.SourceArn, sender);
+  assert.deepEqual(r.SenderWaitLogGroup, {
+    Type: 'AWS::Logs::LogGroup',
+    DeletionPolicy: 'Delete',
+    UpdateReplacePolicy: 'Delete',
+    DependsOn: ['StatusReaderRole'],
+    Properties: { LogGroupName: { 'Fn::Sub': '/aws/lambda/${AWS::StackName}-sender-wait' }, RetentionInDays: 7 },
+  });
+  assert.deepEqual(r.SenderWaitRole, {
+    Type: 'AWS::IAM::Role',
+    DependsOn: ['StatusReaderRole'],
+    Properties: {
+      Description: 'Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs',
+      AssumeRolePolicyDocument: { Version: '2012-10-17', Statement: [{ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }] },
+      Policies: [{
+        PolicyName: 'sender-wait',
+        PolicyDocument: {
+          Version: '2012-10-17',
+          Statement: [
+            { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: { 'Fn::GetAtt': ['SenderWaitLogGroup', 'Arn'] } },
+            { Sid: 'OwnSender', Effect: 'Allow', Action: 'ses:GetEmailIdentity', Resource: sender },
+          ],
+        },
+      }],
+    },
+  });
+  // Lambda's longest run at its smallest size. deploy/sender-wait.test.mjs runs the code.
+  assert.deepEqual(r.SenderWaitFunction, {
+    Type: 'AWS::Lambda::Function',
+    DependsOn: ['StatusReaderRole', 'SenderWaitLogGroup'],
+    Properties: {
+      FunctionName: { 'Fn::Sub': '${AWS::StackName}-sender-wait' },
+      Description: 'Shared notes setup: waits until the sign-in sender is confirmed',
+      Runtime: 'nodejs22.x',
+      Architectures: ['arm64'],
+      Handler: 'index.handler',
+      MemorySize: 128,
+      Timeout: 900,
+      LoggingConfig: { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: { Ref: 'SenderWaitLogGroup' } },
+      Role: { 'Fn::GetAtt': ['SenderWaitRole', 'Arn'] },
+      Code: { ZipFile: SENDER_WAIT_CODE },
+    },
+  });
+  // A wait longer than one 15-minute run hands itself on, so the role may run this one function.
+  assert.deepEqual(r.SenderWaitHandover, {
+    Type: 'AWS::IAM::RolePolicy',
+    DependsOn: ['StatusReaderRole'],
+    Properties: {
+      RoleName: { Ref: 'SenderWaitRole' },
+      PolicyName: 'sender-wait-handover',
+      PolicyDocument: { Version: '2012-10-17', Statement: [{ Sid: 'OwnFunction', Effect: 'Allow', Action: 'lambda:InvokeFunction', Resource: { 'Fn::GetAtt': ['SenderWaitFunction', 'Arn'] } }] },
+    },
+  });
+  for (const id of ['SenderWaitRole', 'SenderWaitHandover']) assert.ok(!JSON.stringify(r[id]).includes('*'), `${id}: no wildcard`);
+  // CloudFormation asks the function once it may hand on, and waits an hour for the answer, its most: longer than the
+  // wait, so a customer who never opens the link reads the wait's plain reason, not a timeout.
+  assert.deepEqual(r.SenderConfirmed, {
+    Type: 'Custom::SenderConfirmed',
+    DependsOn: ['StatusReaderRole', 'SenderWaitHandover'],
+    Properties: { ServiceToken: { 'Fn::GetAtt': ['SenderWaitFunction', 'Arn'] }, ServiceTimeout: 3600, Identity: { Ref: 'SenderIdentity' } },
+  });
+  assert.equal(SENDER_WAIT_MINUTES, 50);
+  assert.ok(SENDER_WAIT_MINUTES * 60 < r.SenderConfirmed.Properties.ServiceTimeout);
 });
 
 test('AdminEmail takes one plain address, has no default so AWS asks for it, and feeds only the admin user and the sender', () => {

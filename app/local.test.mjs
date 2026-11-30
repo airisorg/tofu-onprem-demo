@@ -40,7 +40,11 @@ test('on this computer you sign in with the code it prints, where Cognito would 
   const { port } = server.address();
   try {
     assert.ok(printed.some((l) => l.includes('Sign in as you@example.com')), printed.join('\n'));
-    assert.equal((await ask(port, 'POST', '/api/sign-in', { body: { email: 'someone.else@example.com' } })).status, 403);
+    // Someone not in the pool is answered as anyone is (Cognito does not say who is in it), and gets no code.
+    const stranger = await ask(port, 'POST', '/api/sign-in', { body: { email: 'someone.else@example.com' } });
+    assert.equal(stranger.status, 200);
+    assert.ok(!printed.some((l) => l.includes('someone.else@example.com')), 'no code is printed for them');
+    assert.equal((await ask(port, 'POST', '/api/session', { body: { challenge: stranger.data.challenge, code: '12345678' } })).status, 401);
     const asked = await ask(port, 'POST', '/api/sign-in', { body: { email: 'you@example.com' } });
     assert.equal(asked.status, 200);
     const code = /Sign-in code for you@example\.com: (\d{8})/.exec(printed.join('\n'))?.[1];

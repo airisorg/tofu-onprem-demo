@@ -45,6 +45,11 @@ const SIGN_IN = 'Sign in with your email.';
 const NOT_INVITED = "That email can't sign in to these notes. If it should, ask whoever looks after Shared notes in your AWS account to add it.";
 const WRONG_CODE = "That code doesn't match. Check the newest email from Shared notes and try again.";
 const OLD_CODE = 'That code has expired. Ask for a new one.';
+// What Cognito answers when it sends no code. Its app client hides who is in the pool (PreventUserExistenceErrors), so
+// for an address that isn't, it answers as for a person in some state of its own choosing, and the state differs from
+// address to address: a code step, a choice of sign-in, or a password reset (all three seen live, 11-30). So none of
+// these may tell the page anything a code sent would not.
+const NO_CODE = ['NotAuthorizedException', 'UserNotFoundException', 'UserNotConfirmedException', 'PasswordResetRequiredException', 'NoEmailCode'];
 
 // AWS Region codes, as the console names them.
 const REGION_NAMES = {
@@ -102,7 +107,8 @@ function createApp({
     ['GET', /^\/api\/health$/, 'health', () => json(200, { ok: true, version })],
 
     // Sign-in, step one: Cognito emails the address a code, if it belongs to someone in the pool. The page gets back
-    // the step to hand in with the code, and the address as Cognito shows it (a***@e***).
+    // the step to hand in with the code, and the address as Cognito shows it (a***@e***). The answer is the same
+    // whether or not a code went out: the page says a code went out if the address can sign in.
     ['POST', /^\/api\/sign-in$/, 'sign-in', async (r) => {
       const { email } = fields(r.body, { email: 'string' }, { all: true });
       const address = emailOf(email);
@@ -117,10 +123,12 @@ function createApp({
       } catch (err) {
         // No code went out, so none is counted.
         await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));
-        if (['NotAuthorizedException', 'UserNotFoundException', 'UserNotConfirmedException', 'NoEmailCode'].includes(err?.name)) throw new Refusal(403, NOT_INVITED);
-        throw err;
+        if (!NO_CODE.includes(err?.name)) throw err;
+        // A step that opens nothing: Cognito refuses its made-up session, as it refuses an old one. Cognito names the
+        // person by an id (a UUID) and its sessions are about 1,608 characters (live 11-30), so the step looks the same.
+        started = { username: crypto.randomUUID(), session: crypto.randomBytes(1206).toString('base64url') };
       }
-      return json(200, { challenge: packChallenge(started), to: started.to ?? null });
+      return json(200, { challenge: packChallenge(started), to: maskEmail(address) });
     }],
     // Step two: the code. Cognito checks it and answers with tokens; the page keeps them and sends the access token
     // with each request. The answer is the session the page shows, as GET /api/session gives it, with the tokens.
@@ -291,6 +299,12 @@ function emailOf(value) {
   const address = value.trim().toLowerCase();
   if (address.length > MAX_EMAIL || !/^[^\s@]+@[^\s@]+$/.test(address)) throw new Refusal(400, 'Enter your email address, such as name@example.com.');
   return address;
+}
+
+/** The address as Cognito shows where it sent a code: the first letter of each side, a***@e***. */
+function maskEmail(address) {
+  const at = address.lastIndexOf('@');
+  return `${address[0]}***@${address[at + 1]}***`;
 }
 
 /** The sign-in step the page hands back with the code: Cognito's session and the user it is for, in one opaque value. */
@@ -483,6 +497,13 @@ function readPage() {
   return { html: read('index.html'), css: read('notes.css'), js: read('notes.js') };
 }
 
+/**
+ * The page's script without the lines that are only a comment. They explain the source, and they were a tenth of the
+ * page's compressed bytes, which the customer pays to send (ANSWER_BYTES caps any one answer). Such a line can be part
+ * of a string only inside a template literal; server.test.mjs checks that none is.
+ */
+const withoutCommentLines = (js) => js.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+
 const STYLE_TAG = '<link rel="stylesheet" href="notes.css">';
 const SCRIPT_TAG = '<script src="notes.js" defer></script>';
 
@@ -492,8 +513,9 @@ const SCRIPT_TAG = '<script src="notes.js" defer></script>';
  * always sent compressed, a third of its size, whatever the request asks for: anyone can ask for it, and the
  * customer's AWS bill pays for every byte sent to the internet. Every browser reads gzip.
  */
-function renderPage({ html, css, js }) {
+function renderPage({ html, css, js: source }) {
   if (!html.includes(STYLE_TAG) || !html.includes(SCRIPT_TAG)) throw new Error('page/index.html must link notes.css and notes.js exactly once');
+  const js = withoutCommentLines(source);
   const hash = (s) => `'sha256-${crypto.createHash('sha256').update(s).digest('base64')}'`;
   const body = html.replace(STYLE_TAG, () => `<style>${css}</style>`).replace(SCRIPT_TAG, () => `<script>${js}</script>`);
   return {

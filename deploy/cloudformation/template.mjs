@@ -36,6 +36,66 @@ export const REFRESH_DAYS = 30;
  * long value is checked at once (Tofu's settings rules refuse patterns that can run without end).
  */
 export const ADMIN_EMAIL_PATTERN = "^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$";
+/**
+ * The most minutes setup waits for the AWS admin to open the link AWS emails them. SES sends nothing from an address
+ * until its owner opens that link, and Cognito refuses to make a pool that would send from an unconfirmed one (the
+ * second live install failed on it, 11-30). CloudFormation waits an hour at most for a custom resource, so the wait
+ * stops sooner and says why.
+ */
+export const SENDER_WAIT_MINUTES = 50;
+/**
+ * The function that waits for that link. CommonJS, as Lambda's inline code (index.js) runs it, with only Node and the
+ * AWS SDK that Lambda's Node.js runtime carries. A run lasts at most 15 minutes, so near the end of one it hands the
+ * same request to a new run of itself until the address is confirmed or the time is up. Delete has nothing to undo:
+ * CloudFormation deletes the sender identity itself.
+ */
+export const SENDER_WAIT_CODE = `'use strict';
+const https = require('node:https');
+const { SESv2Client, GetEmailIdentityCommand } = require('@aws-sdk/client-sesv2');
+const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');
+const ses = new SESv2Client({});
+const lambda = new LambdaClient({});
+const GIVE_UP_MS = ${SENDER_WAIT_MINUTES} * 60 * 1000;
+const EVERY_MS = 10 * 1000;
+
+function answer(event, status, reason) {
+  const body = JSON.stringify({
+    Status: status, Reason: reason, PhysicalResourceId: event.PhysicalResourceId || 'sender-confirmed',
+    StackId: event.StackId, RequestId: event.RequestId, LogicalResourceId: event.LogicalResourceId, Data: {},
+  });
+  const url = new URL(event.ResponseURL);
+  return new Promise((resolve, reject) => {
+    const req = https.request({ hostname: url.hostname, path: url.pathname + url.search, method: 'PUT',
+      headers: { 'content-type': '', 'content-length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+async function confirmed(identity) {
+  const out = await ses.send(new GetEmailIdentityCommand({ EmailIdentity: identity }));
+  return out.VerifiedForSendingStatus === true;
+}
+
+exports.handler = async (event, context) => {
+  const identity = String((event.ResourceProperties || {}).Identity || '');
+  try {
+    if (event.RequestType === 'Delete') return await answer(event, 'SUCCESS', 'Nothing to undo.');
+    const since = Number(event.WaitingSince) || Date.now();
+    while (context.getRemainingTimeInMillis() > 60 * 1000) {
+      if (await confirmed(identity)) return await answer(event, 'SUCCESS', 'The sign-in sender is confirmed.');
+      if (Date.now() - since > GIVE_UP_MS) {
+        return await answer(event, 'FAILED', 'Nobody opened the link AWS emailed to ' + identity + ' within ${SENDER_WAIT_MINUTES} minutes, so the sign-in pool was not made. Install again, and open the email from AWS when it arrives.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, EVERY_MS));
+    }
+    await lambda.send(new InvokeCommand({ FunctionName: context.invokedFunctionArn, InvocationType: 'Event',
+      Payload: Buffer.from(JSON.stringify({ ...event, WaitingSince: since })) }));
+  } catch (error) {
+    await answer(event, 'FAILED', 'Could not check the sign-in sender in SES: ' + String((error && (error.name || error.message)) || error).slice(0, 200));
+  }
+};
+`;
 
 /**
  * The releases. v3 is broken on purpose: v2 plus a function layer that does not exist, a mistake no template check
@@ -129,7 +189,7 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         MaxLength: 254,
         AllowedPattern: ADMIN_EMAIL_PATTERN,
         ConstraintDescription: 'Use your work email address, such as it-admin@example.com.',
-        Description: "Your work email. You sign in to the notes page with it first, and Cognito sends the team's sign-in codes from it once you confirm the email AWS sends it.",
+        Description: "Your work email. You sign in to the notes page with it first, and the team's sign-in codes come from it. AWS emails it a link during setup: setup finishes once you open it.",
       },
       TofuStatusExternalId: {
         Type: 'String',
@@ -169,6 +229,8 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
       // the pool and everyone in it.
       StaffUserPool: {
         Type: 'AWS::Cognito::UserPool',
+        // Only once the AWS admin has opened the link AWS emailed them: Cognito refuses an unconfirmed sender.
+        DependsOn: ['SenderConfirmed'],
         Properties: {
           UserPoolName: sub('${AWS::StackName}-staff'),
           UserPoolTier: 'ESSENTIALS',
@@ -181,8 +243,9 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
           Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },
           WebAuthnUserVerification: 'preferred',
           // Emailed codes need SES: Cognito's own sender cannot send them. Cognito sends through SES in this account,
-          // from the sender below, and makes its own service-linked role in the account to do so. SES sends nothing
-          // until the sender is confirmed, and, while the account is in SES's sandbox, only to confirmed addresses.
+          // from the sender below, and makes its own service-linked role in the account to do so. The pool is made
+          // only once the sender is confirmed (SenderConfirmed). While the account is in SES's sandbox, SES sends only
+          // to confirmed addresses: the admin's own, until the admin confirms colleagues or asks AWS for production use.
           EmailConfiguration: {
             EmailSendingAccount: 'DEVELOPER',
             SourceArn: sub('arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}'),
@@ -235,10 +298,63 @@ export function template({ version, connectorRoleArn = SAMPLE_CONNECTOR_ROLE_ARN
         },
       },
       // The address SES sends the sign-in codes from. Making it sends that address an email from AWS with a link;
-      // SES sends nothing from it until someone opens that link.
+      // SES sends nothing from it until someone opens that link, so the four parts below wait for that.
       SenderIdentity: {
         Type: 'AWS::SES::EmailIdentity',
         Properties: { EmailIdentity: ref('AdminEmail') },
+      },
+      // The wait for that link: a function that checks the sender every 10 seconds, at most SENDER_WAIT_MINUTES, and
+      // answers CloudFormation once it is confirmed. It runs only while the stack is set up.
+      SenderWaitLogGroup: {
+        Type: 'AWS::Logs::LogGroup',
+        DeletionPolicy: 'Delete',
+        UpdateReplacePolicy: 'Delete',
+        Properties: { LogGroupName: sub('/aws/lambda/${AWS::StackName}-sender-wait'), RetentionInDays: 7 },
+      },
+      SenderWaitRole: {
+        Type: 'AWS::IAM::Role',
+        Properties: {
+          Description: 'Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs',
+          AssumeRolePolicyDocument: policy({ Effect: 'Allow', Principal: { Service: 'lambda.amazonaws.com' }, Action: 'sts:AssumeRole' }),
+          Policies: [{
+            PolicyName: 'sender-wait',
+            PolicyDocument: policy(
+              { Sid: 'OwnLogs', Effect: 'Allow', Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: getAtt('SenderWaitLogGroup', 'Arn') },
+              { Sid: 'OwnSender', Effect: 'Allow', Action: 'ses:GetEmailIdentity', Resource: sub('arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}') },
+            ),
+          }],
+        },
+      },
+      SenderWaitFunction: {
+        Type: 'AWS::Lambda::Function',
+        DependsOn: ['SenderWaitLogGroup'],
+        Properties: {
+          FunctionName: sub('${AWS::StackName}-sender-wait'),
+          Description: 'Shared notes setup: waits until the sign-in sender is confirmed',
+          Runtime: 'nodejs22.x',
+          Architectures: ['arm64'],
+          Handler: 'index.handler',
+          MemorySize: 128,
+          Timeout: 900,
+          LoggingConfig: { LogFormat: 'JSON', ApplicationLogLevel: 'INFO', SystemLogLevel: 'WARN', LogGroup: ref('SenderWaitLogGroup') },
+          Role: getAtt('SenderWaitRole', 'Arn'),
+          Code: { ZipFile: SENDER_WAIT_CODE },
+        },
+      },
+      // Its one other permission, apart so it can name the function (which names the role): to hand a long wait on to
+      // a new run of itself.
+      SenderWaitHandover: {
+        Type: 'AWS::IAM::RolePolicy',
+        Properties: {
+          RoleName: ref('SenderWaitRole'),
+          PolicyName: 'sender-wait-handover',
+          PolicyDocument: policy({ Sid: 'OwnFunction', Effect: 'Allow', Action: 'lambda:InvokeFunction', Resource: getAtt('SenderWaitFunction', 'Arn') }),
+        },
+      },
+      SenderConfirmed: {
+        Type: 'Custom::SenderConfirmed',
+        DependsOn: ['SenderWaitHandover'],
+        Properties: { ServiceToken: getAtt('SenderWaitFunction', 'Arn'), ServiceTimeout: 3600, Identity: ref('SenderIdentity') },
       },
 
       AppLogGroup: {

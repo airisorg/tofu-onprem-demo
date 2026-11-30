@@ -12,7 +12,7 @@
 // secret in the setup stack, so it has its own ceiling (tofu/onboarding.nuon.json).
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_RATE, MAX_READS, MAX_WRITES, MEMORY_MB, TIMEOUT_SECONDS } from './cloudformation/template.mjs';
+import { DEFAULT_RATE, LATEST, MAX_READS, MAX_WRITES, MEMORY_MB, SENDER_WAIT_MINUTES, template, TIMEOUT_SECONDS } from './cloudformation/template.mjs';
 
 const { limits } = createRequire(import.meta.url)('../app/server.js');
 
@@ -109,6 +109,19 @@ export function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
  */
 export const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
 
+/**
+ * The setup's wait for the link AWS emails the AWS admin (SenderWaitFunction in the template). It runs only while the
+ * stack is set up or AdminEmail changes, so a typical month has none of it. It checks every 10 seconds and gives up
+ * after SENDER_WAIT_MINUTES, so a minute more bounds its time; each run hands on with a minute of its timeout left,
+ * and each run is a request. deploy/sender-wait.test.mjs holds the code to both bounds.
+ */
+const WAIT_FUNCTION = template({ version: LATEST, appCode: '' }).Resources.SenderWaitFunction.Properties;
+export function setupWait(p = PRICES) {
+  const seconds = (SENDER_WAIT_MINUTES + 1) * 60;
+  const runs = Math.ceil(seconds / (WAIT_FUNCTION.Timeout - 60));
+  return { seconds, runs, usd: runs / 1e6 * p.lambdaPerMillionRequests + seconds * (WAIT_FUNCTION.MemorySize / 1024) * p.lambdaPerGbSecond };
+}
+
 /** The sign-in lines of a month: Cognito and the emailed codes, or the Nuon path's team code. */
 function signInLines(signIn, p, t) {
   if (signIn === 'team code') {
@@ -159,7 +172,8 @@ export const unthrottled = (atOnce) => ({ perSecond: Math.min(10 * atOnce, API_A
  * `apiPerSecond` a second, each as the largest request it takes (API_STEPS_PER_REQUEST); and the table at its read and
  * write limits all month, holding as many notes as the app keeps (MAX_NOTES), each as long as it can be.
  * Sign-in: with Cognito, every one of `people` active, each sent every code an address may have each day
- * (CODES_PER_DAY): nobody else can be sent one, since only an admin adds people. With the Nuon path's team code,
+ * (CODES_PER_DAY): nobody else can be sent one, since only an admin adds people; and one setup's wait for the AWS
+ * admin's link (setupWait), since the month may be the one the stack is set up in. With the Nuon path's team code,
  * every instance re-reading it as often as it does.
  * Not counted: requests over the cap or the throttle, which AWS turns away, and the answers AWS sends itself (to
  * those, and to requests the function cannot take), with their TLS handshakes.
@@ -179,7 +193,7 @@ export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES
     storage: filledGb * (p.dynamoPerGbMonth + p.backupPerGbMonth),
     ...(signIn === 'team code'
       ? { secret: p.secretPerMonth + atOnce * (SECONDS / REREAD_SECONDS) / 10_000 * p.secretPerTenThousandCalls }
-      : { cognito: people * p.cognitoPerActiveUser, email: emails / 1000 * p.sesPerThousandEmails }),
+      : { cognito: people * p.cognitoPerActiveUser, email: emails / 1000 * p.sesPerThousandEmails, setupWait: setupWait(p).usd }),
     dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),
   };
   // Each part to the cent, as the typical month's lines are, so a line and its part of the ceiling read the same.
@@ -203,6 +217,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const l of typical) console.log(`  ${l.part.padEnd(10)} $${l.usd.toFixed(2)}`);
     console.log(`  total      $${cents(typical.reduce((a, l) => a + l.usd, 0)).toFixed(2)}`);
   }
+  const wait = setupWait();
+  console.log(`CloudFormation's setup adds, once, its wait for the AWS admin's link: at most $${wait.usd.toFixed(4)} (${wait.seconds / 60} minutes in ${wait.runs} runs)`);
   console.log('Nuon adds, always on:', nuonFixed(), `and its own secret $${PRICES.secretPerMonth.toFixed(2)}`);
   const ceilings = [
     [`the throttle at ${DEFAULT_RATE} requests a second`, throttled(DEFAULT_RATE)],
