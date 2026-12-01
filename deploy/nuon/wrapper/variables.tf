@@ -48,8 +48,10 @@ variable "external_id" {
   type        = string
   description = "The external id the vendor's status job must present to assume the reader role."
 
+  # Length apart from the pattern: Terraform's regex engine (RE2) refuses a repeat count over 1000, so a pattern with
+  # {2,1224} never compiles and can() turns every value away (seen live 12-01, Nuon probe N1).
   validation {
-    condition     = can(regex("^[\\w+=,.@:/-]{2,1224}$", var.external_id))
+    condition     = length(var.external_id) >= 2 && length(var.external_id) <= 1224 && can(regex("^[\\w+=,.@:/-]+$", var.external_id))
     error_message = "external_id must be 2 to 1224 letters, digits or + = , . @ : / - characters."
   }
 }
