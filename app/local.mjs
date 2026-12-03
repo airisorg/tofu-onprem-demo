@@ -4,10 +4,9 @@
 //   PORT=9000 NOTES_EMAIL=ada@example.com npm start
 //
 // The server is the same code that runs in Lambda (server.js); only the store and Cognito differ, and there is no AWS
-// access portal for the panel's links to go through. Cognito is a
-// stand-in here (localCognito) that keeps the one person who may sign in, and prints each sign-in code in this
-// terminal where Cognito would email it. Its tokens are real JSON Web Tokens, signed with a key made at start, so the
-// app checks them exactly as it checks Cognito's.
+// access portal for the panel's links to go through. Cognito is a stand-in here (localCognito) that keeps the one
+// person who may sign in, and prints each sign-in code in this terminal where Cognito would email it. Its tokens are
+// real JSON Web Tokens, signed with a key made at start, so the app checks them exactly as it checks Cognito's.
 import { generateKeyPairSync, randomBytes, randomInt, randomUUID, sign } from 'node:crypto';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -62,6 +61,9 @@ export function memoryStore() {
   };
 }
 
+// As the module's app client sets them: minutes a sign-in waits for its code, and minutes an access token lasts.
+const STEP_MINUTES = 10;
+const ACCESS_MINUTES = 60;
 const b64url = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
 const fail = (name, message) => Object.assign(new Error(message), { name });
 /** An address as Cognito shows where it sent a code: a***@e***. */
@@ -80,8 +82,6 @@ export function localCognito({
   users = ['you@example.com'],
   now = () => Date.now(),
   send = () => {},
-  stepMinutes = 10,
-  accessMinutes = 60,
 } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const kid = randomBytes(8).toString('hex');
@@ -100,7 +100,7 @@ export function localCognito({
   // An access token as Cognito makes them: its claims, from this pool, for this app client.
   const accessFor = (person) => {
     const iat = Math.floor(now() / 1000);
-    return token({ sub: person.sub, iss: issuer, client_id: clientId, origin_jti: randomUUID(), event_id: randomUUID(), token_use: 'access', scope: 'aws.cognito.signin.user.admin', auth_time: iat, exp: iat + accessMinutes * 60, iat, jti: randomUUID(), username: person.sub });
+    return token({ sub: person.sub, iss: issuer, client_id: clientId, origin_jti: randomUUID(), event_id: randomUUID(), token_use: 'access', scope: 'aws.cognito.signin.user.admin', auth_time: iat, exp: iat + ACCESS_MINUTES * 60, iat, jti: randomUUID(), username: person.sub });
   };
   return {
     issuer,
@@ -117,7 +117,7 @@ export function localCognito({
     async answerCode({ username, session, code }) {
       const step = steps.get(session);
       if (!step || step.sub !== username) throw fail('NotAuthorizedException', 'Invalid session for the user.');
-      if (now() - step.at > stepMinutes * 60_000) {
+      if (now() - step.at > STEP_MINUTES * 60_000) {
         steps.delete(session);
         throw fail('NotAuthorizedException', 'Invalid session for the user, session is expired.');
       }
@@ -131,12 +131,12 @@ export function localCognito({
       if (!person) throw fail('UserNotFoundException', 'User does not exist.');
       const refresh = `${randomBytes(48).toString('base64url')}.${randomBytes(48).toString('base64url')}`;
       refreshes.set(refresh, person.sub);
-      return { access: accessFor(person), refresh, expiresIn: accessMinutes * 60 };
+      return { access: accessFor(person), refresh, expiresIn: ACCESS_MINUTES * 60 };
     },
     async refresh(refreshToken) {
       const person = bySub(refreshes.get(refreshToken));
       if (!person) throw fail('NotAuthorizedException', 'Invalid Refresh Token');
-      return { access: accessFor(person), refresh: undefined, expiresIn: accessMinutes * 60 };
+      return { access: accessFor(person), refresh: undefined, expiresIn: ACCESS_MINUTES * 60 };
     },
     async revoke(refreshToken) {
       refreshes.delete(refreshToken);
