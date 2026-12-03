@@ -68,7 +68,7 @@ test('the Nuon config is a standard app config folder, with the installer settin
     assert.ok(files.includes(want), want);
   }
   assert.ok(components().length >= 1);
-  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|[a-z]+\.toml|installer(\.theme)?\.json)$/, f);
+  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|[a-z]+\.toml|installer(\.theme|\.tofu)?\.json)$/, f);
   const meta = nuon('metadata.toml');
   assert.ok(meta.version && meta.description && meta.display_name);
   assert.ok(meta.readme.startsWith(`# ${meta.display_name}\n`));
@@ -219,6 +219,13 @@ test('the installer settings use only Nuon\'s installer fields, name this app an
   const theme = JSON.parse(read('./nuon/installer.theme.json'));
   assert.deepEqual(Object.keys(theme), ['accent']);
   assert.match(theme.accent, /^#[0-9a-f]{6}$/);
+  // Tofu's own installer settings: the output that holds the notes page's address, which the installer's Open app reads
+  // (its NUON_APP_URL_OUTPUT), named in Nuon's words; the component and its module's output both exist.
+  const tofu = JSON.parse(read('./nuon/installer.tofu.json'));
+  assert.deepEqual(Object.keys(tofu), ['app_url_output']);
+  const [, component, output] = /^\{\{\.nuon\.components\.([a-z0-9_-]+)\.outputs\.([a-z0-9_]+)\}\}$/.exec(tofu.app_url_output) ?? [];
+  assert.ok(components().some((f) => nuon(f).name === component), `a component named ${component}`);
+  assert.match(read('./nuon/terraform/outputs.tf'), new RegExp(`^output "${output}" \\{`, 'm'));
 });
 
 test('every policy fits IAM\'s size limits once Nuon fills in the install id: each role\'s boundary is a managed policy, its policies are inline', () => {

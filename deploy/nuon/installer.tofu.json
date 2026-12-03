@@ -1,0 +1,1 @@
+{ "app_url_output": "{{.nuon.components.shared_notes.outputs.app_url}}" }
