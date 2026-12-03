@@ -1,5 +1,5 @@
 // Turns the app into the one file Lambda runs: server.js with the page (page/) inlined, saved as index.js. The
-// CloudFormation template carries that file inline; the Terraform module deploys it as lambda.zip.
+// Terraform module Nuon runs deploys it as lambda.zip (deploy/build.mjs).
 import { readFileSync } from 'node:fs';
 import { crc32 } from 'node:zlib';
 

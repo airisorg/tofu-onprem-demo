@@ -8,8 +8,7 @@ import { localCognito } from './local.mjs';
 
 const require = createRequire(import.meta.url);
 const { createApp, dynamoStore, cognitoClient, accessPortal, PORTAL_REGIONS, limits } = require('./server.js');
-const { ANSWER_BYTES, ITEM_BYTES, JSON_GROWTH } = await import('../deploy/cost.mjs');
-const { TIMEOUT_SECONDS } = await import('../deploy/cloudformation/template.mjs');
+const { ANSWER_BYTES, ITEM_BYTES, JSON_GROWTH, TIMEOUT_SECONDS } = await import('../deploy/cost.mjs');
 
 /**
  * An item's size as DynamoDB counts it for read and write units: each attribute's name in UTF-8 plus its value, a

@@ -2,7 +2,7 @@
   "name": "tofu-onprem-demo",
   "version": "2.0.0",
   "private": true,
-  "description": "Shared notes: a team notes app that each customer runs in their own AWS account, shipped with CloudFormation or Nuon and onboarded with Tofu.",
+  "description": "Shared notes: a team notes app that each customer runs in their own AWS account, shipped with Nuon.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22"
@@ -11,7 +11,6 @@
     "start": "node app/local.mjs",
     "test": "node --test",
     "build": "node deploy/build.mjs",
-    "release": "node deploy/cloudformation/release.mjs",
     "prove": "node scripts/break-it.mjs",
     "cost": "node deploy/cost.mjs"
   }

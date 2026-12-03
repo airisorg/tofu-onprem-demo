@@ -1,5 +1,5 @@
-# What Nuon passes to Shared notes' module for one customer's install. No variable holds a secret: the team code
-# stays in the customer's Secrets Manager, and the module gets only its ARN.
+# What Nuon passes to Shared notes' module for one customer's install, from the install's inputs. No variable holds a
+# secret.
 
 variable "install_id" {
   type        = string
@@ -38,13 +38,14 @@ variable "max_concurrent_requests" {
   }
 }
 
-variable "team_code_secret_arn" {
+variable "admin_email" {
   type        = string
-  description = "The Secrets Manager secret holding the team code the customer's AWS admin typed into Nuon's setup stack. The module reads nothing from it; the app does, at run time."
+  description = "The AWS admin's work email. They sign in to the notes page with it first, and the team's sign-in codes come from it once they open the link AWS emails it during the first deploy."
 
+  # Three bounded runs and no repeated group, so a long value is checked at once.
   validation {
-    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", var.team_code_secret_arn))
-    error_message = "team_code_secret_arn must be one Secrets Manager secret's ARN, ending in its name: never a wildcard, which would let the app read every secret in the Region."
+    condition     = can(regex("^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$", var.admin_email))
+    error_message = "admin_email must be one plain email address, such as it-admin@example.com."
   }
 }
 

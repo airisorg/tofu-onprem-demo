@@ -2,7 +2,16 @@
 [[group]]
 name         = "notes"
 display_name = "Notes page"
-description  = "How the notes page greets your team."
+description  = "Who signs in first, and how the notes page greets your team."
+
+[[input]]
+name         = "admin_email"
+display_name = "Your work email"
+description  = "You sign in to the notes page with it first, and your team's sign-in codes are sent from it. During setup AWS emails it a link: setup finishes once you open it."
+group        = "notes"
+type         = "string"
+required     = true
+sensitive    = false
 
 [[input]]
 name         = "team_name"

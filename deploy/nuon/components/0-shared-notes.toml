@@ -2,6 +2,8 @@
 name              = "shared_notes"
 type              = "terraform_module"
 terraform_version = "1.11.4"
+# The first deploy waits up to about 43 minutes for the AWS admin to open the link AWS emails them: Nuon's most.
+deploy_timeout    = "60m"
 
 [public_repo]
 repo      = "airisorg/tofu-onprem-demo"
@@ -9,8 +11,8 @@ directory = "deploy/nuon/terraform"
 branch    = "nuon"
 
 [vars]
-install_id           = "{{.nuon.install.id}}"
-region               = "{{.nuon.install_stack.outputs.region}}"
-team_name            = "{{.nuon.install.inputs.team_name}}"
-team_code_secret_arn = "{{.nuon.install_stack.outputs.team_code_arn}}"
-app_version          = "v1"
+install_id  = "{{.nuon.install.id}}"
+region      = "{{.nuon.install_stack.outputs.region}}"
+team_name   = "{{.nuon.install.inputs.team_name}}"
+admin_email = "{{.nuon.install.inputs.admin_email}}"
+app_version = "v1"

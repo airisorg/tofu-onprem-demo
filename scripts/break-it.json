@@ -7,13 +7,6 @@
     "harmless": true
   },
   {
-    "name": "sham: a comment in the template (harmless)",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "// Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs.",
-    "to": "// Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs (email codes and passkeys).",
-    "harmless": true
-  },
-  {
     "name": "routes skip the sign-in check",
     "file": "app/server.js",
     "from": "if (route.opts.auth && !(await signedIn(request)))",
@@ -122,114 +115,6 @@
     "to": "ConsistentRead: false,"
   },
   {
-    "name": "status reader without external id",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "              StringEquals: { 'sts:ExternalId': ref('TofuStatusExternalId') },\n",
-    "to": ""
-  },
-  {
-    "name": "status reader reads every stack",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Resource: ref('AWS::StackId'),",
-    "to": "Resource: '*',"
-  },
-  {
-    "name": "status reader trusts the job role itself, which stops working once the role is made again",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Principal: { AWS: vendorAccount },",
-    "to": "Principal: { AWS: connectorRoleArn },"
-  },
-  {
-    "name": "status reader lets in any role or user of the vendor's account",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "              ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },\n",
-    "to": ""
-  },
-  {
-    "name": "status reader lets in any role name in the vendor's account",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "ArnEquals: { 'aws:PrincipalArn': connectorRoleArn },",
-    "to": "ArnLike: { 'aws:PrincipalArn': connectorRoleArn.replace(/role\\/.*$/, 'role/*') },"
-  },
-  {
-    "name": "status reader trusts an account other than the job role's",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "const vendorAccount = `arn:${role[1]}:iam::${role[2]}:root`;",
-    "to": "const vendorAccount = `arn:${role[1]}:iam::123456789012:root`;"
-  },
-  {
-    "name": "status reader may call DescribeStackResources, which the job never calls",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "                'cloudformation:DescribeStackEvents',\n",
-    "to": "                'cloudformation:DescribeStackEvents',\n                'cloudformation:DescribeStackResources',\n"
-  },
-  {
-    "name": "app may read any secret",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },",
-    "to": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },\n              { Sid: 'AnySecret', Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: '*' },"
-  },
-  {
-    "name": "table read cap raised",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "export const MAX_READS = 25;",
-    "to": "export const MAX_READS = 2500;"
-  },
-  {
-    "name": "no throttle: the API lets every request through",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "  ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
-    "to": ""
-  },
-  {
-    "name": "the route throttle left out: only the stage default, which API Gateway does not apply to the $default route",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "          RouteSettings: { '$default': throttle() },\n",
-    "to": ""
-  },
-  {
-    "name": "the stage default left out, so the console shows no throttle on the stage",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "          DefaultRouteSettings: throttle(),\n",
-    "to": ""
-  },
-  {
-    "name": "template accepts a throttle of 100 a second",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "export const MAX_RATE = 10;",
-    "to": "export const MAX_RATE = 100;"
-  },
-  {
-    "name": "Lambda report lines logged",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "SystemLogLevel: 'WARN', LogGroup: ref('AppLogGroup')",
-    "to": "SystemLogLevel: 'INFO', LogGroup: ref('AppLogGroup')"
-  },
-  {
-    "name": "backups off",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "PointInTimeRecoveryEnabled: true",
-    "to": "PointInTimeRecoveryEnabled: false"
-  },
-  {
-    "name": "a release to a public bucket",
-    "file": "deploy/cloudformation/release.mjs",
-    "from": ".every((k) => block[k] === true)",
-    "to": ".some((k) => block[k] === true)"
-  },
-  {
-    "name": "a cheaper ceiling than the calculation",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"usd_per_month\": 562.48",
-    "to": "\"usd_per_month\": 500"
-  },
-  {
-    "name": "a Nuon ceiling that leaves out the installer",
-    "file": "tofu/onboarding.nuon.json",
-    "from": "\"usd_per_month\": 639.04",
-    "to": "\"usd_per_month\": 574.69"
-  },
-  {
     "name": "reserved concurrency comes back in the Nuon module",
     "file": "deploy/nuon/terraform/main.tf",
     "from": "  timeout          = 10\n",
@@ -260,36 +145,6 @@
     "to": "  dynamic \"route_settings\" {\n    for_each = [var.max_concurrent_requests]"
   },
   {
-    "name": "the Nuon launch asks the admin to raise the Lambda quota again",
-    "file": "tofu/onboarding.nuon.json",
-    "from": "check the boxes about IAM resources, then choose Create stack.",
-    "to": "check the boxes about IAM resources, ask AWS to raise the Lambda quota (Service Quotas, \"Concurrent executions\") above 102, then choose Create stack."
-  },
-  {
-    "name": "an update that resets a setting",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "ParameterKey=MaxConcurrentRequests,UsePreviousValue=true ",
-    "to": ""
-  },
-  {
-    "name": "a real-looking account in the onboarding file",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"123456789012\"",
-    "to": "\"210987654321\""
-  },
-  {
-    "name": "an onboarding file that names a template the repo does not have",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"template\": \"deploy/cloudformation/template.json\"",
-    "to": "\"template\": \"deploy/cloudformation/template-old.json\""
-  },
-  {
-    "name": "a brand color that is not the app's accent",
-    "file": "tofu/onboarding.nuon.json",
-    "from": "\"color\": \"#0f766e\"",
-    "to": "\"color\": \"#0f766f\""
-  },
-  {
     "name": "pinning a note marks it edited (memory store)",
     "file": "app/local.mjs",
     "from": "Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});",
@@ -306,12 +161,6 @@
     "file": "app/server.js",
     "from": "sets.push('#text = :text', '#updated = :updated');",
     "to": "sets.push('#text = :text');"
-  },
-  {
-    "name": "the release fingerprint hashes the file bytes",
-    "file": "deploy/cloudformation/release.mjs",
-    "from": ".update(JSON.stringify(sorted(JSON.parse(json))))",
-    "to": ".update(json)"
   },
   {
     "name": "export reads at full cost",
@@ -354,12 +203,6 @@
     "file": "app/page/notes.js",
     "from": "    } finally {\n      button.disabled = false;\n      button.textContent = 'Export';",
     "to": "    } finally {\n      button.textContent = 'Export';"
-  },
-  {
-    "name": "the no-throttle choice says nothing of what a new account can cost",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "      \"with\": \"with no throttle in a new account\"\n",
-    "to": "      \"with\": \"with no throttle\"\n"
   },
   {
     "name": "a team may keep any number of notes",
@@ -484,8 +327,8 @@
   {
     "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
     "file": "app/server.js",
-    "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
-    "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
+    "from": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+    "to": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${n.text}\\n`;"
   },
   {
     "name": "export: the fence is three backticks, whatever runs of them the note holds",
@@ -500,34 +343,16 @@
     "to": "n.author || 'No name'"
   },
   {
-    "name": "the Terraform module takes any secret ARN, a wildcard included",
+    "name": "the module takes any text as the admin's email",
     "file": "deploy/nuon/terraform/variables.tf",
-    "from": "secret:[A-Za-z0-9/_+=.@-]+$",
-    "to": "secret:.+$"
+    "from": "^[A-Za-z0-9._%+'-]{1,64}@",
+    "to": "^.+@"
   },
   {
     "name": "the local server dies on a request it cannot read",
     "file": "app/local.mjs",
     "from": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n      } catch {",
     "to": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n        throw new Error(\"the server stopped\");\n      } catch {"
-  },
-  {
-    "name": "the no-throttle ceiling leaves out what API Gateway bills",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"usd_per_month\": 526442.26",
-    "to": "\"usd_per_month\": 526445.71"
-  },
-  {
-    "name": "the ceiling does not say the throttle it assumes",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"with\": \"with the throttle at 3 requests a second\"",
-    "to": "\"with\": \"with a throttle\""
-  },
-  {
-    "name": "the AWS admin's own steps speak of the AWS admin as someone else",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"body\": \"You create one CloudFormation stack,",
-    "to": "\"body\": \"Your AWS admin creates one CloudFormation stack,"
   },
   {
     "name": "the sign-in hint sends the AWS admin to the AWS admin",
@@ -552,90 +377,6 @@
     "file": "app/server.js",
     "from": "method: METHODS.has(request.method) ? request.method : 'OTHER',",
     "to": "method: request.method,"
-  },
-  {
-    "name": "the no-throttle choice says nothing of the customer's other functions",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "and can slow your other Lambda functions too.",
-    "to": "and keeps working."
-  },
-  {
-    "name": "the CloudFormation cost step leaves out what its ceilings do not count",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": " Not counted: requests over the throttle, which AWS turns away, and the answers AWS sends itself, with their TLS handshakes.",
-    "to": ""
-  },
-  {
-    "name": "the Nuon removal says nothing of the table's backup",
-    "file": "tofu/onboarding.nuon.json",
-    "from": ", and DynamoDB keeps one backup of the table in your account for 35 days before deleting it too",
-    "to": ""
-  },
-  {
-    "name": "the launch step promises progress the page rarely shows",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "then choose Create stack. AWS then emails that address a link. Open it within 50 minutes: setup waits for it.",
-    "to": "then choose Create stack. This page shows the progress."
-  },
-  {
-    "name": "the update steps leave out the IAM box AWS refuses an update without",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": " Choose Next twice, tick the IAM box at the bottom of step 3, then Next and Submit.",
-    "to": ""
-  },
-  {
-    "name": "the console button says it updates the stack, which it only opens",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "\"label\": \"Open the stack in AWS\"",
-    "to": "\"label\": \"Update the stack in AWS\""
-  },
-  {
-    "name": "the rate's help still sends a new account to 0",
-    "file": "tofu/onboarding.cloudformation.json",
-    "from": "A team of 20 sends under one a second.",
-    "to": "A new AWS account refuses it: choose 0 there."
-  },
-  {
-    "name": "the Nuon text says the vendor reads the notes",
-    "file": "tofu/onboarding.nuon.json",
-    "from": "could read it and your notes.",
-    "to": "could read it, as they read your notes."
-  },
-  {
-    "name": "the throttle's burst left out",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "  ThrottlingBurstLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },\n",
-    "to": ""
-  },
-  {
-    "name": "no throttle set as a throttle of 0, which turns requests away",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), ref('AWS::NoValue')] },",
-    "to": "ThrottlingRateLimit: { 'Fn::If': ['ThrottleRequests', ref('MaxConcurrentRequests'), 0] },"
-  },
-  {
-    "name": "reserved concurrency comes back, which a new account refuses",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "          Timeout: TIMEOUT_SECONDS,\n",
-    "to": "          Timeout: TIMEOUT_SECONDS,\n          ReservedConcurrentExecutions: 3,\n"
-  },
-  {
-    "name": "anyone may call the function, not only the API",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Principal: 'apigateway.amazonaws.com',",
-    "to": "Principal: '*',"
-  },
-  {
-    "name": "API Gateway may call the function for any API, in any account",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "          SourceArn: sub('arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AppApi}/*'),\n",
-    "to": ""
-  },
-  {
-    "name": "the API sends the older payload format, which the app does not read",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "PayloadFormatVersion: '2.0'",
-    "to": "PayloadFormatVersion: '1.0'"
   },
   {
     "name": "an answer without isBase64Encoded",
@@ -830,144 +571,6 @@
     "to": "throw err;"
   },
   {
-    "name": "the user pool is on the free plan, which cannot sign in by code",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "UserPoolTier: 'ESSENTIALS',",
-    "to": "UserPoolTier: 'LITE',"
-  },
-  {
-    "name": "sign-in by emailed code is switched off",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN'] } },",
-    "to": "Policies: { SignInPolicy: { AllowedFirstAuthFactors: ['PASSWORD', 'WEB_AUTHN'] } },"
-  },
-  {
-    "name": "passkeys switch the password out, which choice-based sign-in keeps",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "AllowedFirstAuthFactors: ['PASSWORD', 'EMAIL_OTP', 'WEB_AUTHN']",
-    "to": "AllowedFirstAuthFactors: ['EMAIL_OTP', 'WEB_AUTHN']"
-  },
-  {
-    "name": "anyone may sign themselves up",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },",
-    "to": "AdminCreateUserConfig: { AllowAdminCreateUserOnly: false },"
-  },
-  {
-    "name": "the passkeys get a relying-party id longer than CloudFormation takes",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "WebAuthnUserVerification: 'preferred',",
-    "to": "WebAuthnRelyingPartyID: { 'Fn::Join': ['', ['notes-', STACK_UUID, '.auth.', { Ref: 'AWS::Region' }, '.amazoncognito.com']] }, WebAuthnUserVerification: 'preferred',"
-  },
-  {
-    "name": "managed login comes back as the old hosted pages",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "ManagedLoginVersion: 2",
-    "to": "ManagedLoginVersion: 1"
-  },
-  {
-    "name": "the app client keeps a secret the function has nowhere to put",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "GenerateSecret: false,",
-    "to": "GenerateSecret: true,"
-  },
-  {
-    "name": "the app client lets Cognito say who exists",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "PreventUserExistenceErrors: 'ENABLED',",
-    "to": "PreventUserExistenceErrors: 'LEGACY',"
-  },
-  {
-    "name": "a signed-out refresh token keeps working, because it is not revoked",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "EnableTokenRevocation: true,",
-    "to": "EnableTokenRevocation: false,"
-  },
-  {
-    "name": "a sign-in is held open past what the app allows",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "AuthSessionValidity: SIGN_IN_MINUTES,",
-    "to": "AuthSessionValidity: 15,"
-  },
-  {
-    "name": "the access token lives a day",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "AccessTokenValidity: ACCESS_MINUTES,",
-    "to": "AccessTokenValidity: 24,"
-  },
-  {
-    "name": "the page must ask for a new code every day",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "RefreshTokenValidity: REFRESH_DAYS,",
-    "to": "RefreshTokenValidity: 1,"
-  },
-  {
-    "name": "the IT admin is made without a confirmed email",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "{ Name: 'email_verified', Value: 'true' }",
-    "to": "{ Name: 'email_verified', Value: 'false' }"
-  },
-  {
-    "name": "Cognito emails the IT admin an invitation to set a password",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "MessageAction: 'SUPPRESS',",
-    "to": "MessageAction: 'RESEND',"
-  },
-  {
-    "name": "the IT admin is made with a password",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "          MessageAction: 'SUPPRESS',",
-    "to": "          MessageAction: 'SUPPRESS',\n          TemporaryPassword: 'Sample-temporary-password-1!',"
-  },
-  {
-    "name": "no sender for the codes, so SES sends nothing",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "SenderIdentity: {",
-    "to": "UnusedSenderIdentity: {"
-  },
-  {
-    "name": "Cognito's own sender sends the codes, which it cannot do",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "EmailSendingAccount: 'DEVELOPER',",
-    "to": "EmailSendingAccount: 'COGNITO_DEFAULT',"
-  },
-  {
-    "name": "the codes come from nobody",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "From: sub('Shared notes <${AdminEmail}>'),",
-    "to": ""
-  },
-  {
-    "name": "AdminEmail has a default, so AWS never asks",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "        MaxLength: 254,\n        AllowedPattern: ADMIN_EMAIL_PATTERN,",
-    "to": "        Default: 'it-admin@example.com',\n        MaxLength: 254,\n        AllowedPattern: ADMIN_EMAIL_PATTERN,"
-  },
-  {
-    "name": "AdminEmail takes anything",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "export const ADMIN_EMAIL_PATTERN = \"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\\\.[A-Za-z]{2,24}$\";",
-    "to": "export const ADMIN_EMAIL_PATTERN = \"^.+$\";"
-  },
-  {
-    "name": "the pool reads the address from somewhere else than AdminEmail",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Username: ref('AdminEmail'),",
-    "to": "Username: sub('admin@${AWS::StackName}.example'),"
-  },
-  {
-    "name": "the app may read every secret, which it no longer needs",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },",
-    "to": "              { Sid: 'OwnTable', Effect: 'Allow', Action: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], Resource: getAtt('NotesTable', 'Arn') },\n              { Sid: 'AnySecret', Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: '*' },"
-  },
-  {
-    "name": "the app cannot read the sign-in step it is given",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "USER_POOL_ID: ref('StaffUserPool'),",
-    "to": "USER_POOL_ID: ref('StaffSignInDomain'),"
-  },
-  {
     "name": "the page keeps the sign-in code with its tokens",
     "file": "app/page/notes.js",
     "from": "keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000 });",
@@ -1004,51 +607,9 @@
     "to": "      btn.disabled = false;"
   },
   {
-    "name": "the user pool does not wait for its sender to be confirmed, which Cognito refuses",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "        DependsOn: ['SenderConfirmed'],\n",
-    "to": ""
-  },
-  {
-    "name": "the wait's role may read every SES identity in the account",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Action: 'ses:GetEmailIdentity', Resource: sub('arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderIdentity}')",
-    "to": "Action: 'ses:GetEmailIdentity', Resource: sub('arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*')"
-  },
-  {
-    "name": "the wait never gives up, so CloudFormation waits its whole hour and gives no plain reason",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "const GIVE_UP_MS = ${SENDER_WAIT_MINUTES} * 60 * 1000;",
-    "to": "const GIVE_UP_MS = Infinity;"
-  },
-  {
-    "name": "each new run of the wait starts the 50 minutes again, so it never gives up",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "const since = Number(event.WaitingSince) || Date.now();",
-    "to": "const since = Date.now();"
-  },
-  {
-    "name": "the wait may not hand itself on, so a wait longer than one 15-minute run ends with no answer",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "      // Its one other permission, apart so it can name the function (which names the role): to hand a long wait on to\n      // a new run of itself.\n      SenderWaitHandover: {\n        Type: 'AWS::IAM::RolePolicy',\n        Properties: {\n          RoleName: ref('SenderWaitRole'),\n          PolicyName: 'sender-wait-handover',\n          PolicyDocument: policy({ Sid: 'OwnFunction', Effect: 'Allow', Action: 'lambda:InvokeFunction', Resource: getAtt('SenderWaitFunction', 'Arn') }),\n        },\n      },\n      SenderConfirmed: {\n        Type: 'Custom::SenderConfirmed',\n        DependsOn: ['SenderWaitHandover'],\n",
-    "to": "      SenderConfirmed: {\n        Type: 'Custom::SenderConfirmed',\n"
-  },
-  {
-    "name": "CloudFormation stops waiting before the wait gives up",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "ServiceTimeout: 3600,",
-    "to": "ServiceTimeout: 1800,"
-  },
-  {
-    "name": "the wait answers SUCCESS without asking SES",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "    if (event.RequestType === 'Delete') return await answer(event, 'SUCCESS', 'Nothing to undo.');",
-    "to": "    return await answer(event, 'SUCCESS', 'The sign-in sender is confirmed.');"
-  },
-  {
-    "name": "the CloudFormation ceilings leave out the setup's wait for the link",
+    "name": "the ceilings leave out the first deploy's wait for the link",
     "file": "deploy/cost.mjs",
-    "from": ", setupWait: setupWait(p).usd",
+    "from": "    setupWait: setupWait(p).usd,\n",
     "to": ""
   },
   {
@@ -1135,12 +696,6 @@
     "file": "app/server.js",
     "from": "timer = setTimeout(() => { resolve(null); abort.abort(); }, ms);",
     "to": ""
-  },
-  {
-    "name": "the access portal permission covers every IAM Identity Center list call, not only ListInstances",
-    "file": "deploy/cloudformation/template.mjs",
-    "from": "Action: 'sso:ListInstances', Resource: '*' }",
-    "to": "Action: 'sso:List*', Resource: '*' }"
   },
   {
     "name": "with no access portal found, the plain console links are lost",
@@ -1233,15 +788,167 @@
     "to": "branch    = \"main\""
   },
   {
-    "name": "the Nuon config: the team code becomes an input that Nuon stores",
+    "name": "the Nuon config: a token becomes an input that Nuon stores",
     "file": "deploy/nuon/inputs.toml",
-    "from": "sensitive    = false\n",
-    "to": "sensitive    = false\n\n[[input]]\nname         = \"team_code\"\ndisplay_name = \"Team code\"\ndescription  = \"The team code.\"\ngroup        = \"notes\"\nsensitive    = true\n"
+    "from": "[[input]]\nname         = \"team_name\"",
+    "to": "[[input]]\nname         = \"api_token\"\ndisplay_name = \"API token\"\ndescription  = \"A token.\"\ngroup        = \"notes\"\ntype         = \"string\"\nsensitive    = true\n\n[[input]]\nname         = \"team_name\""
   },
   {
     "name": "the Nuon config: the runner script follows a moving branch",
     "file": "deploy/nuon/runner.toml",
     "from": "refs/tags/aws-v0.1.11",
     "to": "refs/heads/main"
+  },
+  {
+    "name": "sham: a comment in the module (harmless)",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "# One route for every method and path: the app answers 404 or 405 itself.",
+    "to": "# One route for every method and path: the app itself answers 404 or 405.",
+    "harmless": true
+  },
+  {
+    "name": "sham: extra spaces in a Nuon policy (harmless)",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "\"Sid\": \"ReadNetworkAndLookups\",",
+    "to": "\"Sid\":   \"ReadNetworkAndLookups\",",
+    "harmless": true
+  },
+  {
+    "name": "the app's role loses its boundary",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  description          = \"Shared notes app: its own logs and its own table, and the AWS access portal its links go through\"\n  permissions_boundary = aws_iam_policy.boundary.arn\n",
+    "to": "  description          = \"Shared notes app: its own logs and its own table, and the AWS access portal its links go through\"\n"
+  },
+  {
+    "name": "the setup wait's role loses its boundary",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  description          = \"Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs\"\n  permissions_boundary = aws_iam_policy.boundary.arn\n",
+    "to": "  description          = \"Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs\"\n"
+  },
+  {
+    "name": "the boundary lets the app reach every table",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "Resource = \"${local.arn}:dynamodb:${local.where}:table/${local.name}-notes\" },",
+    "to": "Resource = \"*\" },"
+  },
+  {
+    "name": "the app may scan every table",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "Action = [\"dynamodb:Query\", \"dynamodb:PutItem\", \"dynamodb:UpdateItem\", \"dynamodb:DeleteItem\"], Resource = aws_dynamodb_table.notes.arn },",
+    "to": "Action = [\"dynamodb:Query\", \"dynamodb:PutItem\", \"dynamodb:UpdateItem\", \"dynamodb:DeleteItem\", \"dynamodb:Scan\"], Resource = \"*\" },"
+  },
+  {
+    "name": "the module attaches a managed policy to the app's role",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "resource \"aws_lambda_function\" \"app\" {",
+    "to": "resource \"aws_iam_role_policy_attachment\" \"extra\" {\n  role       = aws_iam_role.app.name\n  policy_arn = \"arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess\"\n}\n\nresource \"aws_lambda_function\" \"app\" {"
+  },
+  {
+    "name": "the function loses the user pool's client",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "      USER_POOL_CLIENT_ID = aws_cognito_user_pool_client.page.id\n",
+    "to": ""
+  },
+  {
+    "name": "anyone may sign themselves up",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "allow_admin_create_user_only = true",
+    "to": "allow_admin_create_user_only = false"
+  },
+  {
+    "name": "the app client says which addresses exist",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "prevent_user_existence_errors = \"ENABLED\"",
+    "to": "prevent_user_existence_errors = \"LEGACY\""
+  },
+  {
+    "name": "the pool stops waiting for the sender",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  # Only once the AWS admin has opened the link AWS emailed them.\n  depends_on = [aws_lambda_invocation.sender_wait_3]\n",
+    "to": ""
+  },
+  {
+    "name": "the last wait run never fails",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "identity = aws_sesv2_email_identity.sender.email_identity, last = true",
+    "to": "identity = aws_sesv2_email_identity.sender.email_identity, last = false"
+  },
+  {
+    "name": "the wait code hands on even on its last run",
+    "file": "deploy/sender-wait.js",
+    "from": "  if (!last) return { confirmed: false };",
+    "to": "  return { confirmed: false };"
+  },
+  {
+    "name": "the wait code checks once a second",
+    "file": "deploy/sender-wait.js",
+    "from": "const EVERY_MS = 10 * 1000;",
+    "to": "const EVERY_MS = 1000;"
+  },
+  {
+    "name": "the Nuon config: the maintenance role may write a new version of the app's boundary",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "        \"iam:GetPolicy\",\n        \"iam:GetPolicyVersion\",\n        \"iam:ListPolicyTags\",\n        \"iam:ListPolicyVersions\"\n      ],\n      \"Resource\": \"arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary\"",
+    "to": "        \"iam:CreatePolicyVersion\",\n        \"iam:GetPolicy\",\n        \"iam:GetPolicyVersion\",\n        \"iam:ListPolicyTags\",\n        \"iam:ListPolicyVersions\"\n      ],\n      \"Resource\": \"arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary\""
+  },
+  {
+    "name": "the Nuon config: an app role may be made without its boundary",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "      \"Resource\": \"arn:aws:iam::*:role/notes-{{.nuon.install.id}}-*\",\n      \"Condition\": {\n        \"StringLike\": {\n          \"iam:PermissionsBoundary\": \"arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary\"\n        }\n      }",
+    "to": "      \"Resource\": \"arn:aws:iam::*:role/notes-{{.nuon.install.id}}-*\""
+  },
+  {
+    "name": "the Nuon config: the maintenance role may create the app's boundary",
+    "file": "deploy/nuon/permissions/maintenance.toml",
+    "from": "contents = \"./manage.json\"\n",
+    "to": "contents = \"./manage.json\"\n\n[[policies]]\nname     = \"{{.nuon.install.id}}-create\"\ncontents = \"./create-app-boundary.json\"\n"
+  },
+  {
+    "name": "the Nuon config: a role may make any HTTP API",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "      \"Resource\": \"arn:aws:apigateway:*::/apis\",\n      \"Condition\": {\n        \"StringEquals\": {\n          \"aws:RequestTag/install.nuon.co/id\": \"{{.nuon.install.id}}\"\n        }\n      }",
+    "to": "      \"Resource\": \"arn:aws:apigateway:*::/apis\""
+  },
+  {
+    "name": "the Nuon config: a role may change any user pool",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "      \"Resource\": \"arn:aws:cognito-idp:*:*:userpool/*\",\n      \"Condition\": {\n        \"StringEquals\": {\n          \"aws:ResourceTag/install.nuon.co/id\": \"{{.nuon.install.id}}\"\n        }\n      }",
+    "to": "      \"Resource\": \"arn:aws:cognito-idp:*:*:userpool/*\""
+  },
+  {
+    "name": "the Nuon config: the deprovision role may make a user pool",
+    "file": "deploy/nuon/permissions/teardown.json",
+    "from": "        \"cognito-idp:DeleteUserPool\",",
+    "to": "        \"cognito-idp:CreateUserPool\",\n        \"cognito-idp:DeleteUserPool\","
+  },
+  {
+    "name": "the installer settings gain a field Nuon's installer does not have",
+    "file": "deploy/nuon/installer.json",
+    "from": "  \"slug\": \"shared-notes\",",
+    "to": "  \"slug\": \"shared-notes\",\n  \"accent\": \"#0f766e\","
+  },
+  {
+    "name": "the installer's post-install text needs a template value",
+    "file": "deploy/nuon/installer.json",
+    "from": "Open the notes page from this install's outputs (`app_url`)",
+    "to": "Open {{.nuon.components.shared_notes.outputs.app_url}}"
+  },
+  {
+    "name": "the installer links to another repo",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"github_url\": \"https://github.com/airisorg/tofu-onprem-demo\"",
+    "to": "\"github_url\": \"https://github.com/example/other\""
+  },
+  {
+    "name": "the README's typical month drifts from the sums",
+    "file": "README.md",
+    "from": "about $0.49 (mostly",
+    "to": "about $0.39 (mostly"
+  },
+  {
+    "name": "the deploy may take only Nuon's default half hour",
+    "file": "deploy/nuon/components/0-shared-notes.toml",
+    "from": "deploy_timeout    = \"60m\"",
+    "to": "deploy_timeout    = \"30m\""
   }
 ]

@@ -2,11 +2,14 @@
 version = "v2"
 
 display_name = "Shared Notes"
-description  = "A notes page for a team, built in the customer's own AWS account: one Lambda function behind an HTTP API, and one DynamoDB table."
+description  = "A notes page for a team, built in your own AWS account: one Lambda function behind an HTTP API, one DynamoDB table, and a Cognito user pool for sign-in."
 readme       = """
 # Shared Notes
 
 A notes page for a team. Its web page and API run in one Lambda function behind an API Gateway HTTP API, and the notes
-live in one DynamoDB table, all in the customer's own AWS account. The customer's AWS admin types the team code on the
-setup stack's page in AWS; it stays in that account's Secrets Manager.
+live in one DynamoDB table, all in your own AWS account. Your team signs in with a code that Cognito emails them; you
+add colleagues to the user pool.
+
+During setup, AWS emails your work email a link. Open it: the sign-in codes are sent from that address, and setup
+waits for the link before it finishes.
 """

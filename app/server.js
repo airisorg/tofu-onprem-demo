@@ -90,7 +90,7 @@ class Refusal extends Error {
 
 /**
  * The app. Tests and local.mjs pass their own store, Cognito, access portal and clock; in AWS everything comes from the
- * environment the template sets.
+ * environment the Terraform module sets (deploy/nuon/terraform).
  */
 function createApp({
   env = process.env,

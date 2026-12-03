@@ -31,7 +31,7 @@ for (const edit of edits) {
       continue;
     }
     writeFileSync(file, text.replace(edit.from, edit.to));
-    node(['deploy/build.mjs'], dir); // the app is bundled into the template; a stale bundle would fail every edit
+    node(['deploy/build.mjs'], dir); // the app is zipped for the module; a stale zip would fail every edit
     let passed = true;
     try { node(['--test'], dir); } catch { passed = false; }
     const ok = edit.harmless ? passed : !passed;

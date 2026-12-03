@@ -1,24 +1,21 @@
-// Remakes the built file this repo commits, from app/ and deploy/cloudformation/template.mjs:
+// Remakes the built files this repo commits, from their sources:
 //
-//   deploy/cloudformation/template.json   the current release's template, as customers' AWS admins and Tofu read it
+//   deploy/nuon/terraform/lambda.zip        the app (app/server.js with app/page/ inlined), as index.js
+//   deploy/nuon/terraform/sender-wait.zip   the first deploy's wait for the sign-in sender (deploy/sender-wait.js)
 //
-//   npm run build            write it
-//   npm run build -- --check  change nothing; fail if it is out of date
+//   npm run build             write them
+//   npm run build -- --check  change nothing; fail if one is out of date
 //
-// It is committed so anyone can read exactly what a customer runs, and so Tofu (which reads the template at a commit)
-// needs no build step. The same sources always make the same bytes.
-//
-// deploy/nuon/terraform/lambda.zip, the app for the Terraform module Nuon runs, is not remade for now. The module
-// still hands the app a team code and no user pool, so it keeps the build from before Cognito sign-in (commit
-// 7f8a3dd), and deploy/deploy.test.mjs holds it to those bytes. Once the module makes a user pool of its own, put it
-// back here: 'deploy/nuon/terraform/lambda.zip': () => lambdaZip().
+// They are committed, not made by Terraform: Nuon plans and applies in separate jobs, so a zip made during the plan may
+// be gone by the apply. The same sources always make the same bytes, and deploy/deploy.test.mjs fails on a stale one.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { build, LATEST } from './cloudformation/template.mjs';
+import { lambdaZip, storedZip } from '../app/bundle.mjs';
 
 export const OUTPUTS = {
-  'deploy/cloudformation/template.json': () => Buffer.from(build(LATEST)),
+  'deploy/nuon/terraform/lambda.zip': () => lambdaZip(),
+  'deploy/nuon/terraform/sender-wait.zip': () => storedZip([['index.js', readFileSync(new URL('./sender-wait.js', import.meta.url))]]),
 };
 
 const root = new URL('../', import.meta.url);

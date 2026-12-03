@@ -16,7 +16,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "NotesTable",
+      "Sid": "AppTable",
       "Effect": "Allow",
       "Action": [
         "dynamodb:DeleteTable",
@@ -28,7 +28,7 @@
       "Resource": "arn:aws:dynamodb:*:*:table/notes-{{.nuon.install.id}}-notes"
     },
     {
-      "Sid": "AppLogGroup",
+      "Sid": "AppLogGroups",
       "Effect": "Allow",
       "Action": [
         "logs:DeleteLogGroup",
@@ -36,16 +36,26 @@
         "logs:ListTagsLogGroup"
       ],
       "Resource": [
-        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-app",
-        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-app:*"
+        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-*",
+        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-*:*"
       ]
     },
     {
-      "Sid": "AppRole",
+      "Sid": "ReadAppBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListPolicyTags",
+        "iam:ListPolicyVersions"
+      ],
+      "Resource": "arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary"
+    },
+    {
+      "Sid": "AppRoles",
       "Effect": "Allow",
       "Action": [
         "iam:DeleteRole",
-        "iam:DeleteRolePolicy",
         "iam:GetRole",
         "iam:GetRolePolicy",
         "iam:ListAttachedRolePolicies",
@@ -53,10 +63,23 @@
         "iam:ListRolePolicies",
         "iam:ListRoleTags"
       ],
-      "Resource": "arn:aws:iam::*:role/notes-{{.nuon.install.id}}-app"
+      "Resource": "arn:aws:iam::*:role/notes-{{.nuon.install.id}}-*"
     },
     {
-      "Sid": "AppFunction",
+      "Sid": "AppRolesOnlyWithTheirBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeleteRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::*:role/notes-{{.nuon.install.id}}-*",
+      "Condition": {
+        "StringLike": {
+          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "AppFunctions",
       "Effect": "Allow",
       "Action": [
         "lambda:DeleteFunction",
@@ -65,8 +88,8 @@
         "lambda:RemovePermission"
       ],
       "Resource": [
-        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-app",
-        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-app:*"
+        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-*",
+        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-*:*"
       ]
     },
     {
@@ -76,11 +99,64 @@
         "apigateway:DELETE",
         "apigateway:GET"
       ],
-      "Resource": [
-        "arn:aws:apigateway:*::/apis",
-        "arn:aws:apigateway:*::/apis/*",
-        "arn:aws:apigateway:*::/tags/*"
-      ]
+      "Resource": "arn:aws:apigateway:*::/apis/??????????",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
+      "Sid": "AppHttpApiParts",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:DELETE",
+        "apigateway:GET"
+      ],
+      "Resource": "arn:aws:apigateway:*::/apis/??????????/*"
+    },
+    {
+      "Sid": "ReadApiTags",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET"
+      ],
+      "Resource": "arn:aws:apigateway:*::/tags/*"
+    },
+    {
+      "Sid": "SignInSender",
+      "Effect": "Allow",
+      "Action": [
+        "ses:DeleteEmailIdentity",
+        "ses:GetEmailIdentity",
+        "ses:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:ses:*:*:identity/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
+      "Sid": "StaffUserPool",
+      "Effect": "Allow",
+      "Action": [
+        "cognito-idp:AdminDeleteUser",
+        "cognito-idp:AdminGetUser",
+        "cognito-idp:DeleteUserPool",
+        "cognito-idp:DeleteUserPoolClient",
+        "cognito-idp:DescribeUserPool",
+        "cognito-idp:DescribeUserPoolClient",
+        "cognito-idp:GetUserPoolMfaConfig",
+        "cognito-idp:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:cognito-idp:*:*:userpool/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
     },
     {
       "Sid": "AwsManagedKeysThroughDynamoDBAndECR",
@@ -117,6 +193,7 @@
         "ecr:BatchDeleteImage",
         "ecr:DeleteRepository",
         "ecr:DescribeRepositories",
+        "ecr:GetLifecyclePolicy",
         "ecr:GetRepositoryPolicy",
         "ecr:ListImages",
         "ecr:ListTagsForResource"
@@ -164,6 +241,15 @@
         "arn:aws:iam::*:role/{{.nuon.install.id}}-maintenance",
         "arn:aws:iam::*:role/{{.nuon.install.id}}-deprovision"
       ]
+    },
+    {
+      "Sid": "DeleteAppBoundary",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion"
+      ],
+      "Resource": "arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary"
     }
   ]
 }

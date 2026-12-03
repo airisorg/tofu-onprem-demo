@@ -1,9 +1,13 @@
 type                 = "provision"
 name                 = "{{.nuon.install.id}}-provision"
 display_name         = "Provision role"
-description          = "Builds Shared Notes and the install's base parts (a private DNS zone and an image registry). It may change only those parts, each named for this install."
+description          = "Builds Shared Notes and the install's base parts (a private DNS zone and an image registry). It may change only those parts, each named or tagged for this install, and it alone may create the app's permissions boundary, once."
 permissions_boundary = "./boundary.json"
 
 [[policies]]
 name     = "{{.nuon.install.id}}-shared-notes-manage"
 contents = "./manage.json"
+
+[[policies]]
+name     = "{{.nuon.install.id}}-shared-notes-create-app-boundary"
+contents = "./create-app-boundary.json"

@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateAppBoundaryOnce",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreatePolicy",
+        "iam:TagPolicy"
+      ],
+      "Resource": "arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary"
+    }
+  ]
+}
