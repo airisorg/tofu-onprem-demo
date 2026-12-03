@@ -1,0 +1,169 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadNetworkAndLookups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeVpcs",
+        "logs:DescribeLogGroups",
+        "route53:GetChange"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NotesTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DeleteTable",
+        "dynamodb:DescribeContinuousBackups",
+        "dynamodb:DescribeTable",
+        "dynamodb:DescribeTimeToLive",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "arn:aws:dynamodb:*:*:table/notes-{{.nuon.install.id}}-notes"
+    },
+    {
+      "Sid": "AppLogGroup",
+      "Effect": "Allow",
+      "Action": [
+        "logs:DeleteLogGroup",
+        "logs:ListTagsForResource",
+        "logs:ListTagsLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-app",
+        "arn:aws:logs:*:*:log-group:/aws/lambda/notes-{{.nuon.install.id}}-app:*"
+      ]
+    },
+    {
+      "Sid": "AppRole",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole",
+        "iam:ListRolePolicies",
+        "iam:ListRoleTags"
+      ],
+      "Resource": "arn:aws:iam::*:role/notes-{{.nuon.install.id}}-app"
+    },
+    {
+      "Sid": "AppFunction",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:DeleteFunction",
+        "lambda:Get*",
+        "lambda:List*",
+        "lambda:RemovePermission"
+      ],
+      "Resource": [
+        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-app",
+        "arn:aws:lambda:*:*:function:notes-{{.nuon.install.id}}-app:*"
+      ]
+    },
+    {
+      "Sid": "AppHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:DELETE",
+        "apigateway:GET"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:*::/apis",
+        "arn:aws:apigateway:*::/apis/*",
+        "arn:aws:apigateway:*::/tags/*"
+      ]
+    },
+    {
+      "Sid": "AwsManagedKeysThroughDynamoDBAndECR",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DescribeKey",
+        "kms:RetireGrant"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "kms:ViaService": [
+            "dynamodb.*.amazonaws.com",
+            "ecr.*.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "InstallDnsZone",
+      "Effect": "Allow",
+      "Action": [
+        "route53:DeleteHostedZone",
+        "route53:GetHostedZone",
+        "route53:ListResourceRecordSets",
+        "route53:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:route53:::hostedzone/*"
+    },
+    {
+      "Sid": "InstallRegistry",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchDeleteImage",
+        "ecr:DeleteRepository",
+        "ecr:DescribeRepositories",
+        "ecr:GetRepositoryPolicy",
+        "ecr:ListImages",
+        "ecr:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:ecr:*:*:repository/{{.nuon.install.id}}"
+    },
+    {
+      "Sid": "InstallRegistryAccessPolicy",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListPolicyTags",
+        "iam:ListPolicyVersions"
+      ],
+      "Resource": "arn:aws:iam::*:policy/ecr-access-{{.nuon.install.id}}"
+    },
+    {
+      "Sid": "DetachOnlyTheRegistryAccessPolicyFromNuonRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:DetachRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-provision",
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-maintenance",
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-deprovision"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "iam:PolicyARN": "arn:aws:iam::*:policy/ecr-access-{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
+      "Sid": "ReadNuonRoleAttachments",
+      "Effect": "Allow",
+      "Action": [
+        "iam:ListAttachedRolePolicies"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-provision",
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-maintenance",
+        "arn:aws:iam::*:role/{{.nuon.install.id}}-deprovision"
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 // sign-in: the template's user pool, while the module keeps the release before it (its lambda.zip) and a team code.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,6 @@ import { localCognito, memoryStore } from '../app/local.mjs';
 import { OUTPUTS } from './build.mjs';
 import { bucketProblems, fingerprint } from './cloudformation/release.mjs';
 import { ACCESS_MINUTES, ADMIN_EMAIL_PATTERN, BACKUP_DAYS, build, DEFAULT_CONCURRENCY, DEFAULT_RATE, LATEST, MAX_CONCURRENCY, MAX_RATE, MAX_READS, MAX_WRITES, REFRESH_DAYS, SAMPLE_CONNECTOR_ROLE_ARN, SENDER_WAIT_CODE, SENDER_WAIT_MINUTES, SIGN_IN_MINUTES, template, VERSIONS } from './cloudformation/template.mjs';
-import { appConfig } from './nuon/nuon.mjs';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const CONNECTOR = 'arn:aws:iam::111122223333:role/tofu-status-connector';
@@ -512,7 +511,7 @@ test('the Terraform module makes the same app as the template, with the same tab
   assert.deepEqual([DEFAULT_CONCURRENCY, MAX_CONCURRENCY, DEFAULT_RATE, MAX_RATE], [3, 10, 3, 10]);
 });
 
-// The Nuon path is the module, the vendor's app config and commands, and the customer's onboarding file. A new AWS
+// The Nuon path is the module, the vendor's app config, and the customer's onboarding file. A new AWS
 // account refuses any reservation of Lambda capacity, so none may come back there, and requests are capped the way
 // the template caps them: the stage's throttle, driven by the module's one request setting.
 test('no part of the Nuon path reserves Lambda capacity or uses a function URL, and the stage throttle reads the setting', () => {
@@ -524,8 +523,7 @@ test('no part of the Nuon path reserves Lambda capacity or uses a function URL, 
     ['terraform/variables.tf', vars],
     ['terraform/outputs.tf', outputs],
     ['terraform/versions.tf', read('./nuon/terraform/versions.tf')],
-    ['app.json', read('./nuon/app.json')],
-    ['nuon.mjs', read('./nuon/nuon.mjs')],
+    ...nuonConfigFiles().map((name) => [name, read(`./nuon/${name}`)]),
     ['onboarding.nuon.json', read('../tofu/onboarding.nuon.json')],
   ];
   for (const [name, text] of files) {
@@ -564,21 +562,162 @@ test('the module takes only one secret\'s ARN for the team code, never a wildcar
   }
 });
 
-test('Nuon\'s app config gives the module every variable it needs, and nothing it does not declare', () => {
+// Nuon's app config: the TOML files in deploy/nuon and the policies they name, in Nuon's documented layout. The
+// Terraform module beside them is code, not config.
+function nuonConfigFiles(dir = '') {
+  return readdirSync(new URL(`./nuon/${dir}`, import.meta.url), { withFileTypes: true }).flatMap((e) => {
+    const rel = `${dir}${e.name}`;
+    if (e.isDirectory()) return rel === 'terraform' ? [] : nuonConfigFiles(`${rel}/`);
+    return [rel];
+  }).sort();
+}
+
+/** The TOML Nuon's config files use here: tables, arrays of tables, strings (one line or triple-quoted), booleans, numbers, arrays. */
+function toml(text) {
+  const root = {};
+  const walk = (path) => path.reduce((cur, key) => (Array.isArray(cur[key]) ? cur[key].at(-1) : (cur[key] ??= {})), root);
+  let table = root;
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#')) continue;
+    let m = /^\[\[([a-z_.]+)\]\]$/.exec(line);
+    if (m) {
+      const path = m[1].split('.');
+      const parent = walk(path.slice(0, -1));
+      (parent[path.at(-1)] ??= []).push((table = {}));
+      continue;
+    }
+    if ((m = /^\[([a-z_.]+)\]$/.exec(line))) {
+      table = walk(m[1].split('.'));
+      continue;
+    }
+    m = /^([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(line);
+    assert.ok(m, `not TOML this reader knows: ${line}`);
+    assert.ok(!(m[1] in table), `${m[1]} is set twice`);
+    if (m[2] === '"""') {
+      const body = [];
+      while (!lines[++i].includes('"""')) body.push(lines[i]);
+      table[m[1]] = `${body.join('\n')}\n`;
+    } else {
+      table[m[1]] = JSON.parse(m[2]);
+    }
+  }
+  return root;
+}
+const nuon = (file) => toml(read(`./nuon/${file}`));
+const policy = (file) => JSON.parse(read(`./nuon/permissions/${file}`));
+const list = (x) => [x].flat();
+const glob = (pattern, value) => new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i').test(value);
+const INSTALL = '{{.nuon.install.id}}';
+
+test('Nuon\'s app config is a standard config folder: the files Nuon reads, with no API payload or sync script', () => {
+  assert.deepEqual(nuonConfigFiles(), [
+    'branch.toml',
+    'components/0-shared-notes.toml',
+    'inputs.toml',
+    'metadata.toml',
+    'permissions/boundary.json',
+    'permissions/deprovision.toml',
+    'permissions/maintenance.toml',
+    'permissions/manage.json',
+    'permissions/provision.toml',
+    'permissions/teardown.json',
+    'runner.toml',
+    'sandbox.toml',
+    'secrets.toml',
+    'stack.toml',
+  ]);
+  const meta = nuon('metadata.toml');
+  assert.equal(meta.display_name, 'Shared Notes');
+  assert.ok(meta.version && meta.description && meta.readme.startsWith('# Shared Notes\n'));
+  assert.equal(nuon('stack.toml').type, 'aws-cloudformation');
+  assert.equal(nuon('runner.toml').runner_type, 'aws');
+  // Nuon's own parts come at a fixed release, never a branch that moves under the customer.
+  assert.match(nuon('runner.toml').init_script_url, /\/refs\/tags\/aws-v[0-9.]+\//);
+  for (const key of ['vpc_nested_template_url', 'runner_nested_template_url']) assert.match(nuon('stack.toml')[key], /\/v[0-9.]+\//, key);
+});
+
+test('the component gives the module every variable it needs, built from the git branch the app branch tracks', () => {
+  const component = nuon('components/0-shared-notes.toml');
+  const branch = nuon('branch.toml');
+  assert.deepEqual([component.name, component.type], ['shared_notes', 'terraform_module']);
+  assert.equal(component.public_repo.directory, 'deploy/nuon/terraform');
+  // Nuon builds the module from the branch run's own commit only when the component names the tracked branch.
+  assert.equal(component.public_repo.repo, branch.public_repo.repo);
+  assert.equal(component.public_repo.branch, branch.public_repo.branch);
+  assert.equal(branch.public_repo.directory, 'deploy/nuon');
+  assert.ok(branch.run.paths.some((p) => glob(p, 'deploy/nuon/terraform/main.tf')), 'a change to the module starts a run');
+  assert.ok(!branch.run.paths.some((p) => glob(p, 'README.md')), 'a change to the README does not');
+  assert.equal(branch.install_groups.filter((g) => g.default).length, 1, 'exactly one install group is the default');
+
   const vars = read('./nuon/terraform/variables.tf');
   const declared = [...vars.matchAll(/^variable "([a-z_]+)" \{([\s\S]*?)^\}/gm)].map(([, name, body]) => ({ name, required: !/\bdefault\s*=/.test(body) }));
-  const cfg = appConfig('v2', 'example-vendor/notes');
-  const component = cfg.Components.find((c) => c.Name === 'shared_notes').TerraformModule;
-  assert.equal(component.PublicRepo.Repo, 'example-vendor/notes');
-  assert.equal(component.PublicRepo.Directory, 'deploy/nuon/terraform');
-  assert.equal(component.VarsMap.app_version, 'v2');
-  const given = Object.keys(component.VarsMap);
-  for (const v of declared.filter((d) => d.required)) assert.ok(given.includes(v.name), `app.json passes ${v.name}`);
+  const given = Object.keys(component.vars);
+  for (const v of declared.filter((d) => d.required)) assert.ok(given.includes(v.name), `the component passes ${v.name}`);
   for (const name of given) assert.ok(declared.some((d) => d.name === name), `variables.tf declares ${name}`);
-  assert.throws(() => appConfig('latest'), /give the version/);
-  assert.throws(() => appConfig('v2', 'https://evil.example.com/x'), /owner\/repo/);
-  const outputs = read('./nuon/terraform/outputs.tf');
-  assert.ok(!/output "[a-z_]*(code|password|token)"/.test(outputs), 'no output named for a secret');
+  assert.equal(component.vars.install_id, INSTALL);
+  assert.match(component.vars.app_version, /^v[0-9]+$/);
+
+  // Each input the component reads is one the installer asks for, in a group it shows.
+  const inputs = nuon('inputs.toml');
+  for (const [, name] of JSON.stringify(component).matchAll(/\{\{\s*\.nuon\.install\.inputs\.([a-z_]+)\s*\}\}/g)) {
+    assert.ok(inputs.input.some((i) => i.name === name), `inputs.toml has ${name}`);
+  }
+  for (const i of inputs.input) {
+    assert.ok(inputs.group.some((g) => g.name === i.group && g.display_name && g.description), `${i.name}'s group is defined`);
+    assert.ok(i.display_name && i.description, i.name);
+  }
+  // The team code is a secret the setup stack keeps in the customer's Secrets Manager, never an input Nuon stores: the
+  // module gets only its ARN, from the stack's outputs.
+  assert.ok(!inputs.input.some((i) => /code|secret|password|token/.test(i.name)), 'no input holds a secret');
+  assert.equal(component.vars.team_code_secret_arn, '{{.nuon.install_stack.outputs.team_code_arn}}');
+  const code = nuon('secrets.toml').secret.find((x) => x.name === 'team_code');
+  assert.ok(code.required && !code.auto_generate && code.default === undefined, 'the AWS admin types it');
+});
+
+test('the roles Nuon makes hold no AdministratorAccess, only this install\'s parts, and nothing beyond their boundary', () => {
+  for (const name of nuonConfigFiles()) assert.ok(!read(`./nuon/${name}`).includes('AdministratorAccess'), name);
+  const roles = ['provision', 'maintenance', 'deprovision'].map((type) => ({ type, ...nuon(`permissions/${type}.toml`) }));
+  const boundary = policy('boundary.json').Statement;
+  for (const role of roles) {
+    assert.equal(role.name, `${INSTALL}-${role.type}`);
+    assert.equal(role.permissions_boundary, './boundary.json', `${role.type} has the boundary`);
+    assert.ok(role.policies.length && role.policies.every((p) => !p.managed_policy_name && /^\.\/[a-z]+\.json$/.test(p.contents)), role.type);
+    for (const p of role.policies) {
+      assert.ok(existsSync(new URL(`./nuon/permissions/${p.contents}`, import.meta.url)), p.contents);
+      for (const s of policy(p.contents).Statement) {
+        assert.equal(s.Effect, 'Allow');
+        for (const action of list(s.Action)) {
+          assert.ok(!/^\*$|:\*$/.test(action), `${role.type} grants every ${action}`);
+          for (const resource of list(s.Resource)) {
+            // This install's own parts, but for an HTTP API and a hosted zone, whose ids come only when they are made,
+            // and the reads and creates that name no resource.
+            if (resource === '*') {
+              assert.ok(/^(ec2:Describe|logs:DescribeLogGroups$|route53:(GetChange|CreateHostedZone)$)/.test(action) || (action.startsWith('kms:') && s.Condition?.StringLike?.['kms:ViaService']), `${role.type}: ${action} on *`);
+            } else {
+              assert.ok(resource.includes(INSTALL) || /^arn:aws:apigateway:\*::\/(apis|apis\/\*|tags\/\*)$|^arn:aws:route53:::hostedzone\/\*$/.test(resource), `${role.type}: ${action} on ${resource}`);
+            }
+            const within = boundary.some((b) => list(b.Action).some((a) => glob(a, action)) && list(b.Resource).some((r) => glob(r, resource)) && JSON.stringify(b.Condition) === JSON.stringify(s.Condition));
+            assert.ok(within, `${role.type}: ${action} on ${resource} is beyond the boundary`);
+          }
+        }
+      }
+    }
+  }
+  // A role may attach a policy to a Nuon role only for the sandbox's registry access, may hand the app's role only to
+  // Lambda, and may never touch a boundary, a user or an access key.
+  for (const s of [...policy('manage.json').Statement, ...policy('teardown.json').Statement, ...boundary]) {
+    if (list(s.Action).some((a) => /^iam:(Attach|Detach)RolePolicy$/.test(a))) assert.deepEqual(s.Condition, { ArnLike: { 'iam:PolicyARN': `arn:aws:iam::*:policy/ecr-access-${INSTALL}` } });
+    if (list(s.Action).includes('iam:PassRole')) assert.deepEqual(s.Condition, { StringEquals: { 'iam:PassedToService': 'lambda.amazonaws.com' } });
+    assert.ok(!list(s.Action).some((a) => /PermissionsBoundary|^iam:\*|^iam:.*User|AccessKey/.test(a)), s.Sid);
+  }
+});
+
+test('the deprovision role can only read and delete', () => {
+  for (const s of policy('teardown.json').Statement) {
+    for (const action of list(s.Action)) assert.match(action, /:(Get|List|Describe|Delete|Detach|Remove|Retire|BatchDelete)|^apigateway:(GET|DELETE)$/, action);
+  }
 });
 
 test('a release goes only to a private bucket that keeps versions', () => {

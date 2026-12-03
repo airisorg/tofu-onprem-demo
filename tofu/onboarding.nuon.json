@@ -16,13 +16,13 @@
     {
       "kind": "text",
       "title": "How this works",
-      "body": "You create Nuon's setup stack. It starts a small installer machine in your account, which builds Shared notes (a web page, its API and a table for the notes) and later applies Tofu test vendor's updates. You type your team code on the stack's page in AWS. It is kept in your account and Tofu never receives it; the installer runs with admin rights, so Tofu test vendor's releases could read it and your notes.",
+      "body": "You create Nuon's setup stack. It starts a small installer machine in your account, which builds Shared notes (a web page, its API and a table for the notes) and later applies Tofu test vendor's updates. You type your team code on the stack's page in AWS. It is kept in your account and Tofu never receives it; the installer can change the app's code, so Tofu test vendor's releases could read it and your notes.",
       "when": ["awaiting-aws-admin"]
     },
     {
       "kind": "permissions",
       "title": "Check what the setup stack may do",
-      "body": "Each role Nuon's setup stack creates, who can use it, and what it may do. The installer builds and updates the app with these roles, so some have full admin rights in your account."
+      "body": "Each role Nuon's setup stack creates, who can use it, and what it may do. The installer builds, updates and removes the app with these roles. None has admin rights: they are limited to Shared notes' parts and the installer's own, though their DNS and web-address rights reach every hosted zone and HTTP API in your account."
     },
     {
       "kind": "launch",

@@ -1,0 +1,16 @@
+# terraform
+name              = "shared_notes"
+type              = "terraform_module"
+terraform_version = "1.11.4"
+
+[public_repo]
+repo      = "airisorg/tofu-onprem-demo"
+directory = "deploy/nuon/terraform"
+branch    = "nuon"
+
+[vars]
+install_id           = "{{.nuon.install.id}}"
+region               = "{{.nuon.install_stack.outputs.region}}"
+team_name            = "{{.nuon.install.inputs.team_name}}"
+team_code_secret_arn = "{{.nuon.install_stack.outputs.team_code_arn}}"
+app_version          = "v1"

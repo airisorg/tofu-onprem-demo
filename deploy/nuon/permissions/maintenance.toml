@@ -1,0 +1,9 @@
+type                 = "maintenance"
+name                 = "{{.nuon.install.id}}-maintenance"
+display_name         = "Maintenance role"
+description          = "Ships the vendor's updates to Shared Notes. It may change only the app's own parts and the install's base parts, each named for this install."
+permissions_boundary = "./boundary.json"
+
+[[policies]]
+name     = "{{.nuon.install.id}}-shared-notes-manage"
+contents = "./manage.json"

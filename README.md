@@ -28,7 +28,7 @@ panel shows the account, Region and table the notes live in, and how long each r
 |---|---|
 | `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), a local server with an in-memory store (`local.mjs`), and tests |
 | `deploy/cloudformation/` | The template's source (`template.mjs`), the built `template.json`, and `release.mjs`, which uploads a release |
-| `deploy/nuon/` | Nuon's app config (`app.json`), the same app as a Terraform module (`terraform/`), and the vendor's Nuon commands |
+| `deploy/nuon/` | Nuon's app config, a folder of TOML files Nuon reads from git, and the same app as a Terraform module (`terraform/`) |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
 | `tofu/` | The onboarding files: what the customer's page in Tofu shows, for each way of shipping |
 | `scripts/` | `break-it`: breaks each safety rule on purpose and checks that a test fails |
@@ -65,16 +65,53 @@ before it was confirmed, so setup need not wait.
 
 **With Nuon** (about 25 minutes). The customer's admin creates Nuon's setup stack. It starts an installer machine
 in their account, which builds the same app from `deploy/nuon/terraform` and later applies the vendor's updates. The
-installer machine and its network run all the time, so this path costs more (see *Cost*). The module still gives the
-function a function URL and caps requests at once by reserving Lambda capacity. Nuon's app config gives the module
-no `max_concurrent_requests`, so a Nuon install keeps the cap at 3: in a new AWS account, which refuses that cap, ask
-AWS to raise the account's Lambda limit (Service Quotas, "Concurrent executions") first.
+installer machine and its network run all the time, so this path costs more (see *Cost*). The module caps requests
+with the same API throttle as the template, and Nuon's app config leaves it at its default, 3 a second. The customer
+chooses the team name; the team code goes on the setup stack's page in AWS.
 
 **Releases.** `template.mjs` builds three releases for the demo:
 
 - v1, the first release;
 - v2, which adds search with the same parts and permissions;
 - v3, broken on purpose: it refers to a part that doesn't exist, so AWS stops the update and puts v2 back.
+
+## Ship with Nuon
+
+`deploy/nuon/` is a standard Nuon app config folder, laid out like Nuon's
+[example app configs](https://github.com/nuonco/example-app-configs). Nuon reads it from git through an app branch:
+`deploy/nuon/branch.toml` tracks this repo's `nuon` branch, so a push there that changes `deploy/nuon/` starts a run.
+The run builds the module and rolls it out to the installs on that branch, with a plan and an approval at each step.
+
+First push the config to the `nuon` branch. Then, once, with the [Nuon CLI](https://docs.nuon.co/cli) signed in
+(`nuon auth login`):
+
+```sh
+git push origin HEAD:nuon
+nuon apps create --name=shared-notes
+nuon apps select
+nuon branches sync --file deploy/nuon/branch.toml --confirm
+```
+
+The sync creates the `nuon` app branch and starts its first run, which builds the module. From then on, each push to
+`nuon` that changes `deploy/nuon/` ships. A release changes `app_version` in `deploy/nuon/components/0-shared-notes.toml`. Create each customer's install on
+the `nuon` app branch. If a push starts no run, connect Nuon's GitHub App for the repo's owner
+([Nuon's guide](https://docs.nuon.co/guides/vcs.md)), or start one with `nuon branches trigger --branch-id nuon`.
+
+The one-time sync through Nuon's API (v0.19) is the two calls `nuon branches sync` makes, each with the headers
+`Authorization: Bearer <vendor token>` and `X-Nuon-Org-ID: <org id>`:
+
+```http
+POST https://api.nuon.co/v1/apps/{app_id}/branches
+{"name": "nuon", "managed_by": "config"}
+
+POST https://api.nuon.co/v1/apps/{app_id}/branches/{app_branch_id}/configs
+{"public_git_vcs_config": {"repo": "airisorg/tofu-onprem-demo", "directory": "deploy/nuon", "branch": "nuon"},
+ "run_config": {"mode": "push", "paths": ["deploy/nuon/**"]},
+ "install_groups": [{"name": "customers", "order": 1, "default": true}],
+ "clear_preview_config": true}
+```
+
+`POST https://api.nuon.co/v1/apps/{app_id}/branches/{app_branch_id}/runs` with `{}` starts a run by hand.
 
 ## How it's onboarded to Tofu
 
@@ -159,14 +196,18 @@ that cannot run away.
   more. ListInstances has no resource type, so its statement names `*`. With Nuon, the app may read its own secret and write its
   own table and logs, nothing more. With CloudFormation, the vendor may read this stack's setup status, settings,
   outputs and list of parts, nothing more
-  (never the notes or the team code). With Nuon, Nuon's installer in the
-  customer's account runs with AWS's AdministratorAccess so it can apply the vendor's updates, so the vendor's
-  releases could read or change anything there; the onboarding page says so. `deploy/nuon/app.json` follows the
-  `main` branch of this repo and of Nuon's own repos; a vendor shipping to real customers would pin them.
+  (never the notes or the team code). With Nuon, Nuon's installer works through three roles
+  that its setup stack makes (`deploy/nuon/permissions/`), none with admin rights. One permissions boundary holds
+  all three to the app's parts and those of Nuon's sandbox (a private DNS zone and an image registry), each named for
+  the install, and the removal role may only read and delete them. No role may read the team code. Two gaps remain. A
+  hosted zone's or an HTTP API's id exists only once it is made, so those rights reach every hosted zone and HTTP API in
+  the account. And the roles write the app's own role, so a vendor release could widen what the app may do; the
+  onboarding page says the vendor's releases could read the team code and the notes. Nuon's sandbox comes from the
+  `main` branch of its repo; a vendor shipping to real customers would pin it.
 - **Data:** logs record each request's route, status and time, never a note, a name or the team code. The table keeps 35 days of
   point-in-time backups. Deleting the stack deletes the table, and AWS keeps one backup in the account for 35 days.
 
-`npm test` runs the tests. `npm run prove` breaks each of 174 rules above on purpose, one at a time, in a copy of
+`npm test` runs the tests. `npm run prove` breaks each of 204 rules above on purpose, one at a time, in a copy of
 this repo, and checks that a test fails each time. It takes a few minutes.
 
 ## Samples only

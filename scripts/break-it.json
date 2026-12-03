@@ -1189,5 +1189,59 @@
     "file": "app/server.js",
     "from": "timer = setTimeout(() => { resolve(null); abort.abort(); }, ms);",
     "to": "timer = setTimeout(() => { abort.abort(); resolve(null); }, ms);"
+  },
+  {
+    "name": "the Nuon config: the provision role gets AdministratorAccess again",
+    "file": "deploy/nuon/permissions/provision.toml",
+    "from": "contents = \"./manage.json\"\n",
+    "to": "contents = \"./manage.json\"\n\n[[policies]]\nmanaged_policy_name = \"AdministratorAccess\"\n"
+  },
+  {
+    "name": "the Nuon config: the maintenance role loses its boundary",
+    "file": "deploy/nuon/permissions/maintenance.toml",
+    "from": "permissions_boundary = \"./boundary.json\"\n",
+    "to": ""
+  },
+  {
+    "name": "the Nuon config: a role grants an action its boundary leaves out",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "        \"lambda:AddPermission\",\n",
+    "to": "        \"lambda:AddPermission\",\n        \"lambda:InvokeFunction\",\n"
+  },
+  {
+    "name": "the Nuon config: the table statement reaches every table in the account",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "table/notes-{{.nuon.install.id}}-notes",
+    "to": "table/*"
+  },
+  {
+    "name": "the Nuon config: a role may attach any policy to a Nuon role",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "          \"iam:PolicyARN\": \"arn:aws:iam::*:policy/ecr-access-{{.nuon.install.id}}\"",
+    "to": "          \"iam:PolicyARN\": \"arn:aws:iam::*:policy/*\""
+  },
+  {
+    "name": "the Nuon config: the deprovision role may create a table",
+    "file": "deploy/nuon/permissions/teardown.json",
+    "from": "        \"dynamodb:DeleteTable\",\n",
+    "to": "        \"dynamodb:CreateTable\",\n        \"dynamodb:DeleteTable\",\n"
+  },
+  {
+    "name": "the Nuon config: the component builds from another branch than the one the app branch tracks",
+    "file": "deploy/nuon/components/0-shared-notes.toml",
+    "from": "branch    = \"nuon\"",
+    "to": "branch    = \"main\""
+  },
+  {
+    "name": "the Nuon config: the team code becomes an input that Nuon stores",
+    "file": "deploy/nuon/inputs.toml",
+    "from": "sensitive    = false\n",
+    "to": "sensitive    = false\n\n[[input]]\nname         = \"team_code\"\ndisplay_name = \"Team code\"\ndescription  = \"The team code.\"\ngroup        = \"notes\"\nsensitive    = true\n"
+  },
+  {
+    "name": "the Nuon config: the runner script follows a moving branch",
+    "file": "deploy/nuon/runner.toml",
+    "from": "refs/tags/aws-v0.1.11",
+    "to": "refs/heads/main"
   }
 ]

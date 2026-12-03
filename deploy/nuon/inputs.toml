@@ -1,0 +1,15 @@
+# inputs
+[[group]]
+name         = "notes"
+display_name = "Notes page"
+description  = "How the notes page greets your team."
+
+[[input]]
+name         = "team_name"
+display_name = "Team name"
+description  = "Shown at the top of the notes page: 1 to 40 letters, digits, spaces, dots, underscores or hyphens."
+group        = "notes"
+type         = "string"
+default      = "Our team"
+required     = false
+sensitive    = false

@@ -1,0 +1,7 @@
+# stack
+type        = "aws-cloudformation"
+name        = "shared-notes-{{.nuon.install.id}}"
+description = "Sets up Shared Notes in this AWS account."
+
+vpc_nested_template_url    = "https://nuon-artifacts.s3.us-west-2.amazonaws.com/aws-cloudformation-templates/v0.4.0/vpc/eks/default/stack.yaml"
+runner_nested_template_url = "https://nuon-artifacts.s3.us-west-2.amazonaws.com/aws-cloudformation-templates/v0.4.0/runner/asg/stack.yaml"

@@ -1,0 +1,9 @@
+type                 = "deprovision"
+name                 = "{{.nuon.install.id}}-deprovision"
+display_name         = "Deprovision role"
+description          = "Removes Shared Notes and the install's base parts. It may only read and delete them. Delete the setup stack afterwards to remove the installer."
+permissions_boundary = "./boundary.json"
+
+[[policies]]
+name     = "{{.nuon.install.id}}-shared-notes-teardown"
+contents = "./teardown.json"
