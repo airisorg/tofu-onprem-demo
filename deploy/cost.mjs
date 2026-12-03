@@ -117,8 +117,8 @@ function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
 /**
  * A team of 20 on a working month: what each person does is a guess; the prices are AWS's. Most requests are the
  * page's refresh every 30 seconds, whose answer is the newest 50 notes: about 23 KB when notes are 300 characters.
- * The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks for about one code a month,
- * or two with a second browser.
+ * The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks for about one code a month, or two with a
+ * second browser.
  */
 const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
 
@@ -158,15 +158,14 @@ export function typicalMonth(p = PRICES, t = TYPICAL) {
 }
 
 /**
- * The module's API throttle at `rate` a second. Each request may run the
- * function's whole timeout, so as many as rate x timeout may run at once: an account that allows fewer runs fewer, so
- * this is the most.
+ * The module's API throttle at `rate` a second. Each request may run the function's whole timeout, so as many as
+ * rate x timeout may run at once: an account that allows fewer runs fewer, so this is the most.
  */
 export const throttled = (rate) => ({ perSecond: rate, atOnce: rate * TIMEOUT_SECONDS, apiPerSecond: rate });
 /**
- * The module with no throttle (max_concurrent_requests = 0), in an account that runs at most `atOnce` Lambda functions at once. The
- * function answers what Lambda then allows (10 a second for each); API Gateway still takes, and bills, every request
- * up to its own limit for the account, answering itself those the function cannot take.
+ * The module with no throttle (max_concurrent_requests = 0), in an account that runs at most `atOnce` Lambda functions
+ * at once. The function answers what Lambda then allows (10 a second for each); API Gateway still takes, and bills,
+ * every request up to its own limit for the account, answering itself those the function cannot take.
  */
 export const unthrottled = (atOnce) => ({ perSecond: Math.min(10 * atOnce, API_ACCOUNT_PER_SECOND), atOnce, apiPerSecond: API_ACCOUNT_PER_SECOND });
 
