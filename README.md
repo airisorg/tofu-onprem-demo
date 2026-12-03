@@ -27,7 +27,7 @@ request took.
 | Folder | What it holds |
 |---|---|
 | `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), a local server with an in-memory store (`local.mjs`), and tests |
-| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`), and the Terraform module (`terraform/`) |
+| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
 | `deploy/build.mjs` | Builds the two zips the module deploys: the app, and the first deploy's wait for the sign-in sender (`sender-wait.js`) |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
 | `scripts/` | `break-it`: breaks each safety rule on purpose and checks that a test fails |
@@ -80,6 +80,10 @@ it as it is.
 
 The installer's brand colour is not one of Nuon's fields, so it sits apart, in `deploy/nuon/installer.theme.json`
 (`{ "accent": "#0f766e" }`). An installer that has no use for it can leave it out.
+
+Which of the install's outputs holds the notes page's address is not one of Nuon's installer fields either. Tofu's own
+`deploy/nuon/installer.tofu.json` names it, in Nuon's template words:
+`{ "app_url_output": "{{.nuon.components.shared_notes.outputs.app_url}}" }`. The installer shows **Open app** from it.
 
 ## What a customer's install makes
 
