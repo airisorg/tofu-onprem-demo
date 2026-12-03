@@ -26,7 +26,7 @@ request took.
 
 | Folder | What it holds |
 |---|---|
-| `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), a local server with an in-memory store (`local.mjs`), and tests |
+| `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), which `bundle.mjs` inlines into the one file Lambda runs; a local server with an in-memory store (`local.mjs`); and tests |
 | `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`), and the Terraform module (`terraform/`) |
 | `deploy/build.mjs` | Builds the two zips the module deploys: the app, and the first deploy's wait for the sign-in sender (`sender-wait.js`) |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
