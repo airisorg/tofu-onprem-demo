@@ -760,8 +760,8 @@
   {
     "name": "the Nuon config: a role grants an action its boundary leaves out",
     "file": "deploy/nuon/permissions/manage.json",
-    "from": "        \"lambda:AddPermission\",\n",
-    "to": "        \"lambda:AddPermission\",\n        \"lambda:InvokeFunction\",\n"
+    "from": "        \"route53:ChangeTagsForResource\",\n",
+    "to": "        \"route53:ChangeResourceRecordSets\",\n        \"route53:ChangeTagsForResource\",\n"
   },
   {
     "name": "the Nuon config: the table statement reaches every table in the account",
