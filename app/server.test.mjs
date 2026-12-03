@@ -1,5 +1,5 @@
 // The notes app's server: sign-in by emailed code, the access token each request carries, what it accepts, what it
-// answers and what it logs. Each test drives createApp() the way Lambda does behind the stack's API Gateway HTTP API,
+// answers and what it logs. Each test drives createApp() the way Lambda does behind the module's API Gateway HTTP API,
 // with notes in memory, a stand-in for the Cognito user pool (local.mjs) whose tokens are real signed JSON Web Tokens,
 // an inbox for the codes it sends, and a clock the test moves.
 import assert from 'node:assert/strict';
