@@ -145,6 +145,19 @@
       }
     },
     {
+      "Sid": "TagNewAppHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:POST"
+      ],
+      "Resource": "arn:aws:apigateway:*::/tags/arn%3Aaws%3Aapigateway%3A*%3A%3A%2Fv2%2Fapis%2F*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
       "Sid": "AppHttpApi",
       "Effect": "Allow",
       "Action": [

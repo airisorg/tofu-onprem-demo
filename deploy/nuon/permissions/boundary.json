@@ -2,7 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadNetworkAndLookups",
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeAvailabilityZones",
@@ -17,7 +16,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "AppTable",
       "Effect": "Allow",
       "Action": [
         "dynamodb:*"
@@ -25,7 +23,6 @@
       "Resource": "arn:aws:dynamodb:*:*:table/notes-{{.nuon.install.id}}-notes"
     },
     {
-      "Sid": "AppLogGroups",
       "Effect": "Allow",
       "Action": [
         "logs:*"
@@ -36,7 +33,6 @@
       ]
     },
     {
-      "Sid": "AppBoundaryCreateReadDelete",
       "Effect": "Allow",
       "Action": [
         "iam:CreatePolicy",
@@ -51,7 +47,6 @@
       "Resource": "arn:aws:iam::*:policy/notes-{{.nuon.install.id}}-app-boundary"
     },
     {
-      "Sid": "AppRoles",
       "Effect": "Allow",
       "Action": [
         "iam:DeleteRole",
@@ -69,7 +64,6 @@
       "Resource": "arn:aws:iam::*:role/notes-{{.nuon.install.id}}-*"
     },
     {
-      "Sid": "AppRolesOnlyWithTheirBoundary",
       "Effect": "Allow",
       "Action": [
         "iam:CreateRole",
@@ -84,7 +78,6 @@
       }
     },
     {
-      "Sid": "PassAppRoles",
       "Effect": "Allow",
       "Action": [
         "iam:PassRole"
@@ -97,7 +90,6 @@
       }
     },
     {
-      "Sid": "AppFunctions",
       "Effect": "Allow",
       "Action": [
         "lambda:*"
@@ -108,7 +100,6 @@
       ]
     },
     {
-      "Sid": "CreateAppHttpApi",
       "Effect": "Allow",
       "Action": [
         "apigateway:POST"
@@ -121,7 +112,18 @@
       }
     },
     {
-      "Sid": "AppHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:POST"
+      ],
+      "Resource": "arn:aws:apigateway:*::/tags/arn%3Aaws%3Aapigateway%3A*%3A%3A%2Fv2%2Fapis%2F*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
       "Effect": "Allow",
       "Action": [
         "apigateway:DELETE",
@@ -136,7 +138,6 @@
       }
     },
     {
-      "Sid": "AppHttpApiParts",
       "Effect": "Allow",
       "Action": [
         "apigateway:DELETE",
@@ -147,7 +148,6 @@
       "Resource": "arn:aws:apigateway:*::/apis/??????????/*"
     },
     {
-      "Sid": "ReadApiTags",
       "Effect": "Allow",
       "Action": [
         "apigateway:GET"
@@ -155,7 +155,6 @@
       "Resource": "arn:aws:apigateway:*::/tags/*"
     },
     {
-      "Sid": "CreateSignInSender",
       "Effect": "Allow",
       "Action": [
         "ses:CreateEmailIdentity",
@@ -169,7 +168,6 @@
       }
     },
     {
-      "Sid": "SignInSender",
       "Effect": "Allow",
       "Action": [
         "ses:*"
@@ -182,7 +180,6 @@
       }
     },
     {
-      "Sid": "CreateStaffUserPool",
       "Effect": "Allow",
       "Action": [
         "cognito-idp:CreateUserPool",
@@ -196,7 +193,6 @@
       }
     },
     {
-      "Sid": "StaffUserPool",
       "Effect": "Allow",
       "Action": [
         "cognito-idp:*"
@@ -209,7 +205,6 @@
       }
     },
     {
-      "Sid": "CognitoEmailServiceRole",
       "Effect": "Allow",
       "Action": [
         "iam:CreateServiceLinkedRole"
@@ -222,7 +217,6 @@
       }
     },
     {
-      "Sid": "AwsManagedKeysThroughDynamoDBAndECR",
       "Effect": "Allow",
       "Action": [
         "kms:CreateGrant",
@@ -243,7 +237,6 @@
       }
     },
     {
-      "Sid": "CreateInstallDnsZone",
       "Effect": "Allow",
       "Action": [
         "route53:CreateHostedZone"
@@ -251,7 +244,6 @@
       "Resource": "*"
     },
     {
-      "Sid": "InstallDnsZone",
       "Effect": "Allow",
       "Action": [
         "route53:ChangeTagsForResource",
@@ -264,7 +256,6 @@
       "Resource": "arn:aws:route53:::hostedzone/*"
     },
     {
-      "Sid": "InstallRegistry",
       "Effect": "Allow",
       "Action": [
         "ecr:*"
@@ -272,7 +263,6 @@
       "Resource": "arn:aws:ecr:*:*:repository/{{.nuon.install.id}}"
     },
     {
-      "Sid": "InstallRegistryAccessPolicy",
       "Effect": "Allow",
       "Action": [
         "iam:CreatePolicy",
@@ -289,7 +279,6 @@
       "Resource": "arn:aws:iam::*:policy/ecr-access-{{.nuon.install.id}}"
     },
     {
-      "Sid": "AttachOnlyTheRegistryAccessPolicyToNuonRoles",
       "Effect": "Allow",
       "Action": [
         "iam:AttachRolePolicy",
@@ -307,7 +296,6 @@
       }
     },
     {
-      "Sid": "ReadNuonRoleAttachments",
       "Effect": "Allow",
       "Action": [
         "iam:ListAttachedRolePolicies"
@@ -319,7 +307,6 @@
       ]
     },
     {
-      "Sid": "EcrLoginForTheInstallRegistry",
       "Effect": "Allow",
       "Action": "ecr:GetAuthorizationToken",
       "Resource": "*"
