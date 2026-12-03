@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 /** What differs between apps: the prefix that names the module's parts, as main.tf's locals set it. */
-const APP = { prefix: /^locals \{\s*name\s*= "([a-z]+)-\$\{var\.install_id\}"/m.exec(read('./nuon/terraform/main.tf'))[1] };
+const PREFIX = /^locals \{\s*name\s*= "([a-z]+)-\$\{var\.install_id\}"/m.exec(read('./nuon/terraform/main.tf'))[1];
 const INSTALL = '{{.nuon.install.id}}';
 /** The fields of Nuon's installer config (https://docs.nuon.co/config-ref/installer.md). */
 const INSTALLER_FIELDS = ['name', 'description', 'slug', 'apps', 'documentation_url', 'community_url', 'homepage_url', 'github_url', 'logo_url', 'favicon_url', 'og_image_url', 'demo_url', 'post_install_markdown', 'copyright_markdown', 'footer_markdown'];
@@ -23,7 +23,7 @@ function configFiles(dir = '') {
 }
 
 /** The TOML Nuon's config files use here: tables, arrays of tables, strings (one line or triple-quoted), booleans, numbers, arrays. */
-export function toml(text) {
+function toml(text) {
   const root = {};
   const walk = (path) => path.reduce((cur, key) => (Array.isArray(cur[key]) ? cur[key].at(-1) : (cur[key] ??= {})), root);
   let table = root;
@@ -60,7 +60,7 @@ const policy = (file) => JSON.parse(read(`./nuon/permissions/${file}`));
 const list = (x) => [x].flat();
 const glob = (pattern, value) => new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('?', '.')).join('.*')}$`, 'i').test(value);
 const components = () => configFiles().filter((f) => f.startsWith('components/'));
-const APP_BOUNDARY = `arn:aws:iam::*:policy/${APP.prefix}-${INSTALL}-app-boundary`;
+const APP_BOUNDARY = `arn:aws:iam::*:policy/${PREFIX}-${INSTALL}-app-boundary`;
 
 test('the Nuon config is a standard app config folder, with the installer settings beside it', () => {
   const files = configFiles();
@@ -150,8 +150,10 @@ test('the roles Nuon makes hold no AdministratorAccess, only this install\'s par
   for (const file of ['manage.json', 'teardown.json', 'boundary.json', 'create-app-boundary.json']) {
     for (const s of policy(file).Statement) {
       if (list(s.Action).some((a) => /^iam:(Attach|Detach)RolePolicy$/.test(a))) assert.deepEqual(s.Condition, { ArnLike: { 'iam:PolicyARN': `arn:aws:iam::*:policy/ecr-access-${INSTALL}` } });
-      if (list(s.Action).includes('iam:PassRole')) assert.deepEqual(Object.keys(s.Condition), ['StringEquals'], s.Sid);
-      if (list(s.Action).includes('iam:PassRole')) assert.ok(list(s.Condition.StringEquals['iam:PassedToService']).every((x) => /^[a-z]+\.amazonaws\.com$/.test(x)), s.Sid);
+      if (list(s.Action).includes('iam:PassRole')) {
+        assert.deepEqual(Object.keys(s.Condition), ['StringEquals'], s.Sid);
+        assert.ok(list(s.Condition.StringEquals['iam:PassedToService']).every((x) => /^[a-z]+\.amazonaws\.com$/.test(x)), s.Sid);
+      }
       assert.ok(!list(s.Action).some((a) => /PermissionsBoundary|^iam:\*|^iam:.*User|AccessKey|SetDefaultPolicyVersion/.test(a)), `${file}: ${s.Sid}`);
     }
   }
@@ -159,7 +161,7 @@ test('the roles Nuon makes hold no AdministratorAccess, only this install\'s par
 
 test('the app\'s roles are made and changed only under the app\'s boundary, which only the first deploy creates and no role can rewrite', () => {
   const all = ['manage.json', 'teardown.json', 'boundary.json', 'create-app-boundary.json'].flatMap((f) => policy(f).Statement.map((s) => ({ f, ...s })));
-  const roles = `arn:aws:iam::*:role/${APP.prefix}-${INSTALL}-*`;
+  const roles = `arn:aws:iam::*:role/${PREFIX}-${INSTALL}-*`;
   for (const s of all) {
     // Creating an app role or writing its policy takes the app's boundary, by name.
     if (list(s.Action).some((a) => /^iam:(CreateRole|PutRolePolicy|DeleteRolePolicy)$/.test(a))) {
@@ -183,7 +185,7 @@ test('the app\'s roles are made and changed only under the app\'s boundary, whic
 
   // In the module: the boundary is the app's own policy, and every role the module makes carries it.
   const tf = read('./nuon/terraform/main.tf');
-  assert.match(tf, new RegExp(`locals \\{\\s*name\\s*= "${APP.prefix}-\\$\\{var\\.install_id\\}"`));
+  assert.match(tf, new RegExp(`locals \\{\\s*name\\s*= "${PREFIX}-\\$\\{var\\.install_id\\}"`));
   assert.match(tf, /resource "aws_iam_policy" "boundary" \{\s*name\s*= "\$\{local\.name\}-app-boundary"/);
   const roleBlocks = [...tf.matchAll(/resource "aws_iam_role" "([a-z_]+)" \{([\s\S]*?)\n\}/g)];
   assert.ok(roleBlocks.length >= 1);
@@ -232,7 +234,7 @@ test('every policy fits IAM\'s size limits once Nuon fills in the install id: ea
 
 test('every policy name is unique across the roles: Nuon names each policy\'s stack resource after it, so a name two roles share leaves one role without it', () => {
   const names = readdirSync(new URL('./nuon/permissions/', import.meta.url)).filter((f) => f.endsWith('.toml'))
-    .flatMap((f) => [...read(`./nuon/permissions/${f}`).matchAll(/^\[\[policies\]\][^[]*?^name\s*=\s*"([^"]+)"/gms)].map((m) => m[1]));
+    .flatMap((f) => nuon(`permissions/${f}`).policies.map((p) => p.name));
   assert.ok(names.length >= 3, `found ${names.length} policies`);
   assert.equal(new Set(names).size, names.length, `a policy name is used by more than one role: ${names.join(', ')}`);
 });
