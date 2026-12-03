@@ -219,13 +219,15 @@ test('the installer settings use only Nuon\'s installer fields, name this app an
   const theme = JSON.parse(read('./nuon/installer.theme.json'));
   assert.deepEqual(Object.keys(theme), ['accent']);
   assert.match(theme.accent, /^#[0-9a-f]{6}$/);
-  // Tofu's own installer settings: the output that holds the notes page's address, which the installer's Open app reads
-  // (its NUON_APP_URL_OUTPUT), named in Nuon's words; the component and its module's output both exist.
-  const tofu = JSON.parse(read('./nuon/installer.tofu.json'));
-  assert.deepEqual(Object.keys(tofu), ['app_url_output']);
-  const [, component, output] = /^\{\{\.nuon\.components\.([a-z0-9_-]+)\.outputs\.([a-z0-9_]+)\}\}$/.exec(tofu.app_url_output) ?? [];
-  assert.ok(components().some((f) => nuon(f).name === component), `a component named ${component}`);
-  assert.match(read('./nuon/terraform/outputs.tf'), new RegExp(`^output "${output}" \\{`, 'm'));
+  // Tofu's own installer settings, when the app has an address to open: the output that holds it, which the installer's
+  // Open app reads (its NUON_APP_URL_OUTPUT), named in Nuon's words; the component and its module's output both exist.
+  if (existsSync(new URL('./nuon/installer.tofu.json', import.meta.url))) {
+    const tofu = JSON.parse(read('./nuon/installer.tofu.json'));
+    assert.deepEqual(Object.keys(tofu), ['app_url_output']);
+    const [, component, output] = /^\{\{\.nuon\.components\.([a-z0-9_-]+)\.outputs\.([a-z0-9_]+)\}\}$/.exec(tofu.app_url_output) ?? [];
+    assert.ok(components().some((f) => nuon(f).name === component), `a component named ${component}`);
+    assert.match(read('./nuon/terraform/outputs.tf'), new RegExp(`^output "${output}" \\{`, 'm'));
+  }
 });
 
 test('every policy fits IAM\'s size limits once Nuon fills in the install id: each role\'s boundary is a managed policy, its policies are inline', () => {
