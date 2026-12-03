@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { SENDER_WAIT_RUNS, SENDER_WAIT_SECONDS, setupWait } from './cost.mjs';
+import { SENDER_WAIT_MB, SENDER_WAIT_RUNS, SENDER_WAIT_SECONDS, setupWait } from './cost.mjs';
 
 const { waitFor, handler, EVERY_MS } = createRequire(import.meta.url)('./sender-wait.js');
 const ADDRESS = 'it-admin@example.com';
@@ -64,7 +64,7 @@ test('the module runs the wait three times in a row, the last one strict, so it 
     assert.match(body, new RegExp(`last = ${n === '3'}`), `run ${n}`);
     if (n !== '1') assert.match(body, new RegExp(`depends_on\\s*= \\[aws_lambda_invocation\\.sender_wait_${n - 1}\\]`), `run ${n} follows run ${n - 1}`);
   });
-  assert.match(tf, /resource "aws_lambda_function" "sender_wait" \{[\s\S]*?memory_size\s+= 128\n\s+timeout\s+= 900\n/);
+  assert.match(tf, new RegExp(`resource "aws_lambda_function" "sender_wait" \\{[\\s\\S]*?memory_size\\s+= ${SENDER_WAIT_MB}\\n\\s+timeout\\s+= ${SENDER_WAIT_SECONDS}\\n`));
   assert.equal(SENDER_WAIT_SECONDS, 900);
   // The pool waits for the last run; Nuon's most for a deploy (60 minutes) covers the three.
   assert.match(tf, /resource "aws_cognito_user_pool" "staff" \{[\s\S]*?depends_on = \[aws_lambda_invocation\.sender_wait_3\]/);
