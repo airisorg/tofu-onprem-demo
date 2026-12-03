@@ -126,6 +126,22 @@
     {
       "Effect": "Allow",
       "Action": [
+        "apigateway:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:*::/apis",
+        "arn:aws:apigateway:*::/apis/??????????",
+        "arn:aws:apigateway:*::/apis/??????????/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
         "apigateway:DELETE",
         "apigateway:GET",
         "apigateway:PATCH"

@@ -158,6 +158,23 @@
       }
     },
     {
+      "Sid": "TagAppHttpApiOnCreate",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:*::/apis",
+        "arn:aws:apigateway:*::/apis/??????????",
+        "arn:aws:apigateway:*::/apis/??????????/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
+        }
+      }
+    },
+    {
       "Sid": "AppHttpApi",
       "Effect": "Allow",
       "Action": [
