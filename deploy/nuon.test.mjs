@@ -219,6 +219,17 @@ test('the installer settings use only Nuon\'s installer fields, name this app an
   assert.match(theme.accent, /^#[0-9a-f]{6}$/);
 });
 
+test('every policy fits IAM\'s size limits once Nuon fills in the install id: each role\'s boundary is a managed policy, its policies are inline', () => {
+  // IAM counts characters without whitespace; a Nuon install id is 26 characters. Nuon's stack makes the boundary a
+  // managed policy for each role (6,144 at most) and every other policy an inline one (10,240 at most per role).
+  const size = (file) => JSON.stringify(policy(file)).replaceAll(INSTALL, 'x'.repeat(26)).length;
+  assert.ok(size('boundary.json') <= 6144, `boundary.json is ${size('boundary.json')} characters`);
+  for (const type of ['provision', 'maintenance', 'deprovision']) {
+    const total = nuon(`permissions/${type}.toml`).policies.reduce((sum, p) => sum + size(p.contents.slice(2)), 0);
+    assert.ok(total <= 10240, `the ${type} role's policies are ${total} characters`);
+  }
+});
+
 test('every policy name is unique across the roles: Nuon names each policy\'s stack resource after it, so a name two roles share leaves one role without it', () => {
   const names = readdirSync(new URL('./nuon/permissions/', import.meta.url)).filter((f) => f.endsWith('.toml'))
     .flatMap((f) => [...read(`./nuon/permissions/${f}`).matchAll(/^\[\[policies\]\][^[]*?^name\s*=\s*"([^"]+)"/gms)].map((m) => m[1]));
