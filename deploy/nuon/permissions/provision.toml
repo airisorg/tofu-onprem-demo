@@ -5,7 +5,7 @@ description          = "Builds Shared Notes and the install's base parts (a priv
 permissions_boundary = "./boundary.json"
 
 [[policies]]
-name     = "{{.nuon.install.id}}-shared-notes-manage"
+name     = "{{.nuon.install.id}}-shared-notes-provision"
 contents = "./manage.json"
 
 [[policies]]

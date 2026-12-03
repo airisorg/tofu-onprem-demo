@@ -5,5 +5,5 @@ description          = "Ships the vendor's updates to Shared Notes. It may chang
 permissions_boundary = "./boundary.json"
 
 [[policies]]
-name     = "{{.nuon.install.id}}-shared-notes-manage"
+name     = "{{.nuon.install.id}}-shared-notes-maintenance"
 contents = "./manage.json"

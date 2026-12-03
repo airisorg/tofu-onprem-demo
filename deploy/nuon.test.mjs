@@ -217,3 +217,10 @@ test('the installer settings use only Nuon\'s installer fields, name this app an
   assert.deepEqual(Object.keys(theme), ['accent']);
   assert.match(theme.accent, /^#[0-9a-f]{6}$/);
 });
+
+test('every policy name is unique across the roles: Nuon names each policy\'s stack resource after it, so a name two roles share leaves one role without it', () => {
+  const names = readdirSync(new URL('./nuon/permissions/', import.meta.url)).filter((f) => f.endsWith('.toml'))
+    .flatMap((f) => [...read(`./nuon/permissions/${f}`).matchAll(/^\[\[policies\]\][^[]*?^name\s*=\s*"([^"]+)"/gms)].map((m) => m[1]));
+  assert.ok(names.length >= 3, `found ${names.length} policies`);
+  assert.equal(new Set(names).size, names.length, `a policy name is used by more than one role: ${names.join(', ')}`);
+});
