@@ -128,7 +128,8 @@ test('the roles Nuon makes hold no AdministratorAccess, only this install\'s par
           assert.ok(!/^\*$|:\*$/.test(action), `${role.type} grants every ${action}`);
           for (const resource of list(s.Resource)) {
             if (resource === '*') {
-              assert.ok(scoped || /^(ec2:Describe|logs:DescribeLogGroups$|route53:(GetChange|CreateHostedZone)$)/.test(action) || (action.startsWith('kms:') && s.Condition?.StringLike?.['kms:ViaService']), `${role.type}: ${action} on *`);
+              // ecr:GetAuthorizationToken has no resource of its own: Nuon logs in to copy the app's build into the install's registry.
+              assert.ok(scoped || /^(ec2:Describe|logs:DescribeLogGroups$|ecr:GetAuthorizationToken$|route53:(GetChange|CreateHostedZone)$)/.test(action) || (action.startsWith('kms:') && s.Condition?.StringLike?.['kms:ViaService']), `${role.type}: ${action} on *`);
             } else {
               // This install's own parts by name or tag; a hosted zone, whose id comes only when it is made; an HTTP
               // API's routes and integrations, which carry no tags; and Cognito's own email role.

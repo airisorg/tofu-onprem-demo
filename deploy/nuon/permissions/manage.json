@@ -367,6 +367,12 @@
         "arn:aws:iam::*:role/{{.nuon.install.id}}-maintenance",
         "arn:aws:iam::*:role/{{.nuon.install.id}}-deprovision"
       ]
+    },
+    {
+      "Sid": "EcrLoginForTheInstallRegistry",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
     }
   ]
 }
