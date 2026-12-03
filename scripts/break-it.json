@@ -393,8 +393,8 @@
   {
     "name": "the ceiling counts each request once, not as the largest API Gateway takes",
     "file": "deploy/cost.mjs",
-    "from": "export const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);",
-    "to": "export const API_STEPS_PER_REQUEST = 1;"
+    "from": "const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);",
+    "to": "const API_STEPS_PER_REQUEST = 1;"
   },
   {
     "name": "the throttled ceiling counts one run for each request a second, not each request's whole timeout",

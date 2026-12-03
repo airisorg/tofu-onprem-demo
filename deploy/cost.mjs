@@ -32,7 +32,7 @@ export const SENDER_WAIT_MB = 128;
 
 const { limits } = createRequire(import.meta.url)('../app/server.js');
 
-export const PRICES = Object.freeze({
+const PRICES = Object.freeze({
   region: 'US East (Ohio)',
   read: '2026-11-27',
   // API Gateway's HTTP API, per million requests: $1.00 for a month's first 300 million, less past that, which is not
@@ -98,13 +98,13 @@ export const ITEM_BYTES = 4 * (limits.MAX_TEXT + limits.MAX_AUTHOR) + 200;
 // API Gateway takes at 20. A typical request is a few KB and counts once.
 const API_STEP_BYTES = 512 * 1024;
 const API_MOST_REQUEST_BYTES = 10 * 1024 * 1024;
-export const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);
+const API_STEPS_PER_REQUEST = Math.ceil(API_MOST_REQUEST_BYTES / API_STEP_BYTES);
 // With no throttle of its own, the API takes what API Gateway allows one account in a Region, across all its APIs:
 // 10,000 requests a second, AWS's default.
-export const API_ACCOUNT_PER_SECOND = 10_000;
+const API_ACCOUNT_PER_SECOND = 10_000;
 
 /** What sending `gb` to the internet in one month costs, each tier at its own price. */
-export function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
+function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
   let usd = 0;
   let from = 0;
   for (const [upTo, price] of tiers) {
@@ -120,7 +120,7 @@ export function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
  * The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks for about one code a month,
  * or two with a second browser.
  */
-export const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
+const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
 
 /**
  * The first deploy's wait for the link AWS emails the AWS admin (sender_wait_1 to _3 in the module). It runs only then,

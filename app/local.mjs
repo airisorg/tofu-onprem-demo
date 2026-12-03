@@ -158,7 +158,7 @@ export function localCognito({
 }
 
 /** A Node request as the event API Gateway's HTTP API sends the function (payload format 2.0, the $default stage). */
-export function toEvent(req, body) {
+function toEvent(req, body) {
   const url = new URL(req.url, 'http://localhost');
   const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : v]));
   return {
