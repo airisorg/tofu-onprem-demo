@@ -4,7 +4,7 @@ name = "nuon"
 [public_repo]
 repo      = "airisorg/tofu-onprem-demo"
 directory = "deploy/nuon"
-branch    = "nuon"
+branch    = "nuon-v2"
 
 [run]
 mode  = "push"

@@ -55,6 +55,11 @@ The sync creates the `nuon` app branch and starts its first run, which builds th
 no run, connect Nuon's GitHub App for the repo's owner ([Nuon's guide](https://docs.nuon.co/guides/vcs.md)), or start
 one with `nuon branches trigger --branch-id nuon`.
 
+**Version 2** lives on the git branch `nuon-v2`, so `nuon` stays version 1: `app_version = "v2"` and note search, with
+one line on the notes page saying what is new. Its `branch.toml` and component read `nuon-v2`. To release it, point the
+`nuon` app branch's config at `nuon-v2` (the same `POST .../configs` call, `"branch": "nuon-v2"`) and start a run;
+each install's customer then sees the update and approves its plan, which changes the one Lambda function.
+
 The one-time sync through Nuon's API is the two calls `nuon branches sync` makes, each with the headers
 `Authorization: Bearer <vendor token>` and `X-Nuon-Org-ID: <org id>`:
 

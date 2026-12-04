@@ -8,11 +8,11 @@ deploy_timeout    = "60m"
 [public_repo]
 repo      = "airisorg/tofu-onprem-demo"
 directory = "deploy/nuon/terraform"
-branch    = "nuon"
+branch    = "nuon-v2"
 
 [vars]
 install_id  = "{{.nuon.install.id}}"
 region      = "{{.nuon.install_stack.outputs.region}}"
 team_name   = "{{.nuon.install.inputs.team_name}}"
 admin_email = "{{.nuon.install.inputs.admin_email}}"
-app_version = "v1"
+app_version = "v2"

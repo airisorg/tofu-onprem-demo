@@ -144,6 +144,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     new FakeEl('b', { 'data-team': '' }),
     new FakeEl('span', { 'data-version': '' }),
     new FakeEl('label', { 'data-feature': 'search' }),
+    new FakeEl('p', { 'data-feature': 'news' }),
     composeForm,
     new FakeEl('input', { 'data-search': '' }),
     new FakeEl('button', { 'data-export': '' }),
@@ -672,4 +673,13 @@ test('the line that names the account sits just above the links, as plain text',
   assert.match(html, /<dl class="facts" data-where><\/dl>\s*<p class="where-note" data-where-note hidden><\/p>\s*<dl class="facts" data-where-parts hidden><\/dl>/);
   const css = readFileSync(new URL('./page/notes.css', import.meta.url), 'utf8');
   assert.match(css, /\.where-note \{[^}]*color: var\(--ink\);/, 'not muted small print, which is easy to miss');
+});
+
+test("version 2 says what's new beside its search; version 1 shows neither", async () => {
+  for (const [version, search] of [['v1', false], ['v2', true]]) {
+    const env = domEnv({ notes: [], answer: (path) => (path === '/api/session' ? { team: 'Example team', version, features: { search } } : undefined) });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(env.root.querySelector('[data-feature="news"]').hidden, !search, version);
+    assert.equal(env.root.querySelector('[data-feature="search"]').hidden, !search, version);
+  }
 });

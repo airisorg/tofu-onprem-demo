@@ -168,6 +168,8 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
 
 .banner { background: var(--bad-soft); color: var(--bad); border-radius: 10px; padding: 10px 14px; font-size: 14px; }
 .found { color: var(--muted); font-size: 13.5px; }
+.news { background: var(--accent-soft); color: var(--ink); border-radius: 10px; padding: 10px 14px; font-size: 14px; }
+.news kbd { font-family: var(--mono); font-size: 12.5px; padding: 0 5px; border: 1px solid var(--line-2); border-radius: 5px; background: var(--surface); }
 
 /* Notes */
 .group { display: grid; gap: 10px; }

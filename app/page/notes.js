@@ -237,6 +237,7 @@
     document.title = `${s.team} · Shared notes`;
     $('[data-version]').textContent = s.version;
     $('[data-feature="search"]').hidden = !s.features.search;
+    $('[data-feature="news"]').hidden = !s.features.search;
     try { $('[data-form="compose"] [name="author"]').value = localStorage.getItem(NAME_KEY) ?? ''; } catch { /* storage off */ }
     await Promise.all([loadNotes(), loadWhere()]);
   }
