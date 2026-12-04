@@ -870,8 +870,8 @@
   {
     "name": "the last wait run never fails",
     "file": "deploy/nuon/terraform/main.tf",
-    "from": "identity = aws_sesv2_email_identity.sender.email_identity, last = true",
-    "to": "identity = aws_sesv2_email_identity.sender.email_identity, last = false"
+    "from": "identity = local.sender, last = true",
+    "to": "identity = local.sender, last = false"
   },
   {
     "name": "the wait code hands on even on its last run",
@@ -950,5 +950,60 @@
     "file": "deploy/nuon/components/0-shared-notes.toml",
     "from": "deploy_timeout    = \"60m\"",
     "to": "deploy_timeout    = \"30m\""
+  },
+  {
+    "name": "sham: a comment beside the setup stack's sign-in sender (harmless)",
+    "file": "deploy/nuon/stack.toml",
+    "from": "# deletes it. Nuon uploads the template",
+    "to": "# deletes it, too. Nuon uploads the template",
+    "harmless": true
+  },
+  {
+    "name": "the Nuon config: the setup stack no longer makes the sign-in sender",
+    "file": "deploy/nuon/stack.toml",
+    "from": "[[custom_nested_stacks]]\nname         = \"sign_in_sender\"\ntemplate_url = \"./cloudformation/sign-in-sender.json\"\nindex        = 0\n\n[custom_nested_stacks.parameters]\nAdminEmail = \"{{.nuon.install.inputs.admin_email}}\"\n",
+    "to": ""
+  },
+  {
+    "name": "the Nuon config: the setup stack's sender is made from the team name",
+    "file": "deploy/nuon/stack.toml",
+    "from": "AdminEmail = \"{{.nuon.install.inputs.admin_email}}\"",
+    "to": "AdminEmail = \"{{.nuon.install.inputs.team_name}}\""
+  },
+  {
+    "name": "the sign-in sender stays behind when the setup stack is deleted",
+    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
+    "from": "\"DeletionPolicy\": \"Delete\"",
+    "to": "\"DeletionPolicy\": \"Retain\""
+  },
+  {
+    "name": "the sign-in sender stays behind when the stack replaces it",
+    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
+    "from": "\"UpdateReplacePolicy\": \"Delete\"",
+    "to": "\"UpdateReplacePolicy\": \"Retain\""
+  },
+  {
+    "name": "the sign-in sender loses the install's tag",
+    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
+    "from": "{ \"Key\": \"install.nuon.co/id\", \"Value\": { \"Ref\": \"NuonInstallID\" } },\n",
+    "to": ""
+  },
+  {
+    "name": "the setup stack takes any address the module would refuse",
+    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
+    "from": "\"AllowedPattern\": \"^[A-Za-z0-9._%+'-]{1,64}@",
+    "to": "\"AllowedPattern\": \"^[^@]{1,64}@"
+  },
+  {
+    "name": "the module makes the sign-in sender again, beside the setup stack's",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "resource \"aws_cloudwatch_log_group\" \"sender_wait\" {",
+    "to": "resource \"aws_sesv2_email_identity\" \"sender\" {\n  email_identity = var.admin_email\n}\n\nresource \"aws_cloudwatch_log_group\" \"sender_wait\" {"
+  },
+  {
+    "name": "the pool sends from any address in the account",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "    source_arn            = local.sender_arn",
+    "to": "    source_arn            = \"${local.arn}:ses:${local.where}:identity/*\""
   }
 ]

@@ -36,7 +36,6 @@ output "resources_json" {
     { type = "AWS::IAM::ManagedPolicy", id = aws_iam_policy.boundary.name },
     { type = "AWS::IAM::Role", id = aws_iam_role.app.name },
     { type = "AWS::Lambda::Function", id = aws_lambda_function.app.function_name },
-    { type = "AWS::SES::EmailIdentity", id = aws_sesv2_email_identity.sender.email_identity },
     { type = "AWS::Logs::LogGroup", id = aws_cloudwatch_log_group.sender_wait.name },
     { type = "AWS::IAM::Role", id = aws_iam_role.sender_wait.name },
     { type = "AWS::Lambda::Function", id = aws_lambda_function.sender_wait.function_name },
