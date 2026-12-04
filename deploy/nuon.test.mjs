@@ -68,7 +68,7 @@ test('the Nuon config is a standard app config folder, with the installer settin
     assert.ok(files.includes(want), want);
   }
   assert.ok(components().length >= 1);
-  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|[a-z]+\.toml|installer(\.theme|\.tofu)?\.json)$/, f);
+  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|cloudformation\/[a-z-]+\.json|[a-z]+\.toml|installer(\.theme|\.tofu)?\.json)$/, f);
   const meta = nuon('metadata.toml');
   assert.ok(meta.version && meta.description && meta.display_name);
   assert.ok(meta.readme.startsWith(`# ${meta.display_name}\n`));
@@ -109,6 +109,47 @@ test('each component builds from the git branch the app branch tracks, and gets 
     assert.ok(inputs.group.some((g) => g.name === i.group && g.display_name && g.description), `${i.name}'s group is defined`);
     assert.ok(i.display_name && i.description, i.name);
     assert.ok(!/code|secret|password|token|key/.test(i.name), `${i.name}: no input holds a secret`);
+  }
+});
+
+test('the setup stack makes the sign-in sender from the installer\'s admin email, tagged for the install, and deleting the stack deletes it', () => {
+  // Nuon runs each custom stack inside its setup stack, after its own network and runner stacks: AWS emails the admin
+  // the sender's link while they are still in the AWS console, before the module's deploy, which only checks for it.
+  const stacks = nuon('stack.toml').custom_nested_stacks;
+  assert.deepEqual(stacks.map((s) => [s.name, s.template_url, s.index]), [['sign_in_sender', './cloudformation/sign-in-sender.json', 0]]);
+  const [sender] = stacks;
+  // Nuon fills parameters in before the customer creates the stack: only the install's inputs and id exist then.
+  assert.deepEqual(sender.parameters, { AdminEmail: '{{.nuon.install.inputs.admin_email}}' });
+  assert.ok(nuon('inputs.toml').input.some((i) => i.name === 'admin_email' && i.required === true), 'the installer asks for admin_email');
+  assert.ok(nuon('branch.toml').run.paths.some((p) => glob(p, 'deploy/nuon/cloudformation/sign-in-sender.json')), 'a change to the template starts a run');
+
+  const t = JSON.parse(read('./nuon/cloudformation/sign-in-sender.json'));
+  assert.equal(t.AWSTemplateFormatVersion, '2010-09-09');
+  // NuonInstallID is one of Nuon's own parameters: it fills it in because the template declares it.
+  assert.deepEqual(Object.keys(t.Parameters).sort(), ['AdminEmail', 'NuonInstallID']);
+  // The same address rule as the module's variable, so a bad address fails the stack, not the deploy that comes later.
+  const rule = /variable "admin_email" \{[\s\S]*?can\(regex\("(.+)", var\.admin_email\)\)/.exec(read('./nuon/terraform/variables.tf'))[1].replaceAll('\\\\', '\\');
+  assert.equal(t.Parameters.AdminEmail.AllowedPattern, rule);
+  assert.deepEqual(Object.keys(t.Resources), ['SignInSender']);
+  const r = t.Resources.SignInSender;
+  assert.equal(r.Type, 'AWS::SES::EmailIdentity');
+  assert.deepEqual(r.Properties.EmailIdentity, { Ref: 'AdminEmail' });
+  // Deleting the setup stack, or replacing the sender, deletes the old one: removal leaves no sender behind.
+  assert.equal(r.DeletionPolicy, 'Delete');
+  assert.equal(r.UpdateReplacePolicy, 'Delete');
+  // Tagged as the module's parts are, so the roles' reads that go by the install's tag still find it.
+  assert.deepEqual(r.Properties.Tags, [{ Key: 'install.nuon.co/id', Value: { Ref: 'NuonInstallID' } }, { Key: 'app', Value: 'shared-notes' }]);
+  assert.deepEqual(Object.keys(r.Properties).sort(), ['EmailIdentity', 'Tags']);
+});
+
+test('no role the setup stack makes may create, change or delete the sign-in sender: the stack owns it; they may only read it, by the install\'s tag', () => {
+  for (const file of ['manage.json', 'teardown.json', 'boundary.json', 'create-app-boundary.json']) {
+    for (const s of policy(file).Statement) {
+      for (const action of list(s.Action).filter((a) => a.startsWith('ses:'))) {
+        assert.ok(['ses:GetEmailIdentity', 'ses:ListTagsForResource'].includes(action), `${file}: ${action}`);
+        assert.deepEqual(s.Condition, { StringEquals: { 'aws:ResourceTag/install.nuon.co/id': INSTALL } }, `${file}: ${action}`);
+      }
+    }
   }
 });
 

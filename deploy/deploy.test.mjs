@@ -104,7 +104,7 @@ test('the app may touch only its own logs and table and list IAM Identity Center
   ]);
   assert.deepEqual(statements(block('aws_iam_role_policy', 'sender_wait')), [
     { sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resource: '"${aws_cloudwatch_log_group.sender_wait.arn}:*"' },
-    { sid: 'OwnSender', actions: ['ses:GetEmailIdentity'], resource: 'aws_sesv2_email_identity.sender.arn' },
+    { sid: 'OwnSender', actions: ['ses:GetEmailIdentity'], resource: 'local.sender_arn' },
   ]);
   // The boundary names the same parts by the names the module gives them, so it exists before they do.
   assert.deepEqual(statements(block('aws_iam_policy', 'boundary')), [
@@ -134,12 +134,15 @@ test('the user pool: Essentials, sign-in by emailed code through SES from the ad
     'name     = "admin_only"',
     'allowed_first_auth_factors = ["PASSWORD", "EMAIL_OTP"]',
     'email_sending_account = "DEVELOPER"',
-    'source_arn            = aws_sesv2_email_identity.sender.arn',
+    'source_arn            = local.sender_arn',
     'from_email_address    = "Shared notes <${var.admin_email}>"',
     'depends_on = [aws_lambda_invocation.sender_wait_3]',
   ]) assert.ok(pool.includes(line), line);
   assert.ok(!/password_policy|lambda_config|sms_configuration|domain/.test(pool));
-  assert.match(block('aws_sesv2_email_identity', 'sender'), /email_identity = var\.admin_email\n/);
+  // The setup stack makes the sender (deploy/nuon.test.mjs): the module names it by the admin's address in this account
+  // and Region, and makes, changes and deletes no SES identity of its own.
+  assert.match(tf, /^ {2}sender {5}= var\.admin_email\n {2}sender_arn = "\$\{local\.arn\}:ses:\$\{local\.where\}:identity\/\$\{var\.admin_email\}"\n/m);
+  assert.ok(!/resource "aws_sesv?2?_/.test(tf), 'the module makes no SES resource');
   assert.ok(!/aws_cognito_user_pool_domain|aws_cognito_identity_provider/.test(tf), 'no hosted sign-in and no outside identity provider');
 });
 

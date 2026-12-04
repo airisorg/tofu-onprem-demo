@@ -10,6 +10,10 @@ locals {
   where     = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
   log_group = "/aws/lambda/${local.name}-app"
   wait_logs = "/aws/lambda/${local.name}-sender-wait"
+  # The address the sign-in codes come from. The install's setup stack makes it (deploy/nuon/cloudformation), so this
+  # module names it by its address and never makes or deletes it.
+  sender     = var.admin_email
+  sender_arn = "${local.arn}:ses:${local.where}:identity/${var.admin_email}"
 }
 
 data "aws_partition" "current" {}
@@ -147,16 +151,15 @@ resource "aws_lambda_function" "app" {
 
 # ---- Staff sign-in ------------------------------------------------------------------------------------------------
 
-# The address SES sends the sign-in codes from: the AWS admin's. Making it sends that address an email from AWS with a
-# link; SES sends nothing from it until someone opens that link.
-resource "aws_sesv2_email_identity" "sender" {
-  email_identity = var.admin_email
-}
-
+# The address SES sends the sign-in codes from is the AWS admin's. The setup stack makes it, which has AWS email that
+# address a link while the admin is still in the AWS console; SES sends nothing from it until someone opens that link.
+# Deleting the setup stack deletes it.
+#
 # The wait for that link. Cognito refuses to make a pool that would send from an unconfirmed address, so the pool waits
 # for a function that checks the sender every 10 seconds. One run lasts at most Lambda's 15 minutes, so the module runs
 # it three times in a row, about 43 minutes in all, inside Nuon's hour for a deploy. Each run returns at once when the
-# address is confirmed; the last one fails with a plain reason if it never is. It runs only on the first deploy.
+# address is confirmed, as it usually is by now; the last one fails with a plain reason if it never is. It runs only on
+# the first deploy.
 resource "aws_cloudwatch_log_group" "sender_wait" {
   name              = local.wait_logs
   retention_in_days = 7
@@ -179,7 +182,7 @@ resource "aws_iam_role_policy" "sender_wait" {
     Version = "2012-10-17"
     Statement = [
       { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.sender_wait.arn}:*" },
-      { Sid = "OwnSender", Effect = "Allow", Action = "ses:GetEmailIdentity", Resource = aws_sesv2_email_identity.sender.arn },
+      { Sid = "OwnSender", Effect = "Allow", Action = "ses:GetEmailIdentity", Resource = local.sender_arn },
     ]
   })
 }
@@ -208,18 +211,18 @@ resource "aws_lambda_function" "sender_wait" {
 
 resource "aws_lambda_invocation" "sender_wait_1" {
   function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = aws_sesv2_email_identity.sender.email_identity, last = false })
+  input         = jsonencode({ identity = local.sender, last = false })
 }
 
 resource "aws_lambda_invocation" "sender_wait_2" {
   function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = aws_sesv2_email_identity.sender.email_identity, last = false })
+  input         = jsonencode({ identity = local.sender, last = false })
   depends_on    = [aws_lambda_invocation.sender_wait_1]
 }
 
 resource "aws_lambda_invocation" "sender_wait_3" {
   function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = aws_sesv2_email_identity.sender.email_identity, last = true })
+  input         = jsonencode({ identity = local.sender, last = true })
   depends_on    = [aws_lambda_invocation.sender_wait_2]
 }
 
@@ -262,7 +265,7 @@ resource "aws_cognito_user_pool" "staff" {
   # SES's sandbox, SES sends only to confirmed addresses, until AWS gives the account production access.
   email_configuration {
     email_sending_account = "DEVELOPER"
-    source_arn            = aws_sesv2_email_identity.sender.arn
+    source_arn            = local.sender_arn
     from_email_address    = "Shared notes <${var.admin_email}>"
   }
 

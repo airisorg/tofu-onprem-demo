@@ -209,28 +209,11 @@
       "Resource": "arn:aws:apigateway:*::/tags/*"
     },
     {
-      "Sid": "CreateSignInSender",
-      "Effect": "Allow",
-      "Action": [
-        "ses:CreateEmailIdentity",
-        "ses:TagResource"
-      ],
-      "Resource": "arn:aws:ses:*:*:identity/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
       "Sid": "SignInSender",
       "Effect": "Allow",
       "Action": [
-        "ses:DeleteEmailIdentity",
         "ses:GetEmailIdentity",
-        "ses:ListTagsForResource",
-        "ses:TagResource",
-        "ses:UntagResource"
+        "ses:ListTagsForResource"
       ],
       "Resource": "arn:aws:ses:*:*:identity/*",
       "Condition": {

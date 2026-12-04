@@ -5,3 +5,14 @@ description = "Sets up Shared Notes in this AWS account."
 
 vpc_nested_template_url    = "https://nuon-artifacts.s3.us-west-2.amazonaws.com/aws-cloudformation-templates/v0.4.0/vpc/eks/default/stack.yaml"
 runner_nested_template_url = "https://nuon-artifacts.s3.us-west-2.amazonaws.com/aws-cloudformation-templates/v0.4.0/runner/asg/stack.yaml"
+
+# The address the sign-in codes come from, made with the setup stack rather than with the app: AWS emails the admin its
+# link while they are still in the AWS console, and the app's deploy finds it confirmed. Deleting the setup stack
+# deletes it. Nuon uploads the template at each branch run and runs it after its own network and runner stacks.
+[[custom_nested_stacks]]
+name         = "sign_in_sender"
+template_url = "./cloudformation/sign-in-sender.json"
+index        = 0
+
+[custom_nested_stacks.parameters]
+AdminEmail = "{{.nuon.install.inputs.admin_email}}"

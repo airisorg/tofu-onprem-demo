@@ -27,7 +27,7 @@ request took.
 | Folder | What it holds |
 |---|---|
 | `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), which `bundle.mjs` inlines into the one file Lambda runs; a local server with an in-memory store (`local.mjs`); and tests |
-| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
+| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the setup stack's own part (`cloudformation/`: the sign-in sender), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
 | `deploy/build.mjs` | Builds the two zips the module deploys: the app, and the first deploy's wait for the sign-in sender (`sender-wait.js`) |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
 | `scripts/` | `break-it`: breaks each safety rule on purpose and checks that a test fails |
@@ -100,18 +100,20 @@ machine there, which builds the module in `deploy/nuon/terraform`:
 - its web address, an API Gateway HTTP API: the API, its link to the function, one route for every request, the stage
   that holds the throttle on requests, and the one permission that lets that API, and nothing else, call the function;
 - who may sign in: a Cognito user pool, the notes page's client of it, and the AWS admin as its first person;
-- the address the sign-in codes come from: the AWS admin's own, as an SES sender;
-- a setup-only function, its role and its log group, which waits for the AWS admin to confirm that address;
+- a setup-only function, its role and its log group, which waits for the AWS admin to confirm the address the sign-in
+  codes come from;
 - the permissions boundary of the module's two roles.
 
 The customer chooses two settings in Nuon's installer: their work email, and the team name. Requests a second
 (`max_concurrent_requests`) stays at the module's default, 3.
 
 **The sign-in email.** Cognito sends each sign-in code through SES in the customer's account, from the AWS admin's
-address. SES sends from an address only once its owner opens the link AWS emails it, and Cognito will not make a pool
-that sends from an unconfirmed address, so the first deploy waits for that link: a setup-only function checks every 10
-seconds, three runs of up to 15 minutes in a row, and then stops the deploy with a plain reason. Open the email from AWS,
-then deploy again. While the account is in SES's sandbox, codes reach only confirmed addresses, until AWS gives the
+address. SES sends from an address only once its owner opens the link AWS emails it, so the setup stack makes that
+address an SES sender (`deploy/nuon/cloudformation/sign-in-sender.json`, a nested stack in `stack.toml`): AWS emails the
+link while the AWS admin is still in the AWS console, minutes before the module runs. Deleting the setup stack deletes
+the sender. Cognito will not make a pool that sends from an unconfirmed address, so the first deploy still checks for
+that link: a setup-only function checks every 10 seconds, three runs of up to 15 minutes in a row, and then stops the
+deploy with a plain reason. Open the email from AWS, then deploy again. While the account is in SES's sandbox, codes reach only confirmed addresses, until AWS gives the
 account production access. In production, send from a domain identity with Easy DKIM records in the customer's DNS: a
 live install's codes were quarantined, because the address's domain published DMARC `p=quarantine` and SES signed as
 amazonses.com.
