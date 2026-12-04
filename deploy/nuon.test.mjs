@@ -142,6 +142,17 @@ test('the setup stack makes the sign-in sender from the installer\'s admin email
   assert.deepEqual(Object.keys(r.Properties).sort(), ['EmailIdentity', 'Tags']);
 });
 
+test('no role the setup stack makes may create, change or delete the sign-in sender: the stack owns it; they may only read it, by the install\'s tag', () => {
+  for (const file of ['manage.json', 'teardown.json', 'boundary.json', 'create-app-boundary.json']) {
+    for (const s of policy(file).Statement) {
+      for (const action of list(s.Action).filter((a) => a.startsWith('ses:'))) {
+        assert.ok(['ses:GetEmailIdentity', 'ses:ListTagsForResource'].includes(action), `${file}: ${action}`);
+        assert.deepEqual(s.Condition, { StringEquals: { 'aws:ResourceTag/install.nuon.co/id': INSTALL } }, `${file}: ${action}`);
+      }
+    }
+  }
+});
+
 test('the roles Nuon makes hold no AdministratorAccess, only this install\'s parts, and nothing beyond their boundary', () => {
   for (const name of configFiles()) assert.ok(!read(`./nuon/${name}`).includes('AdministratorAccess'), name);
   const roles = ['provision', 'maintenance', 'deprovision'].map((type) => ({ type, ...nuon(`permissions/${type}.toml`) }));

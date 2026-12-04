@@ -1005,5 +1005,23 @@
     "file": "deploy/nuon/terraform/main.tf",
     "from": "    source_arn            = local.sender_arn",
     "to": "    source_arn            = \"${local.arn}:ses:${local.where}:identity/*\""
+  },
+  {
+    "name": "the Nuon config: the provision and maintenance roles may make SES senders again",
+    "file": "deploy/nuon/permissions/manage.json",
+    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
+    "to": "        \"ses:CreateEmailIdentity\",\n        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\""
+  },
+  {
+    "name": "the Nuon config: the deprovision role may delete the stack's sender",
+    "file": "deploy/nuon/permissions/teardown.json",
+    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
+    "to": "        \"ses:DeleteEmailIdentity\",\n        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\""
+  },
+  {
+    "name": "the Nuon config: the roles' boundary lets them do anything to an SES sender",
+    "file": "deploy/nuon/permissions/boundary.json",
+    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
+    "to": "        \"ses:*\""
   }
 ]

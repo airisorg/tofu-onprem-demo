@@ -173,20 +173,8 @@
     {
       "Effect": "Allow",
       "Action": [
-        "ses:CreateEmailIdentity",
-        "ses:TagResource"
-      ],
-      "Resource": "arn:aws:ses:*:*:identity/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "ses:*"
+        "ses:GetEmailIdentity",
+        "ses:ListTagsForResource"
       ],
       "Resource": "arn:aws:ses:*:*:identity/*",
       "Condition": {
