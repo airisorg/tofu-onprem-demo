@@ -79,6 +79,12 @@ POST https://api.nuon.co/v1/apps/{app_id}/branches/{app_branch_id}/configs
 description, links to this repo, and the text a customer sees once the install is running. A vendor's installer reads
 it as it is.
 
+Beside them are the optional fields Tofu's installer draws its front page from: who makes the app (`vendor_name`), its
+licence (`licence`, `licence_url`), a screenshot, three highlights, the parts it creates (`resources`) and what a month
+costs (`cost`: about $66, the installer's $64 of it plus a typical team's $2, the sums under [Cost](#cost)). The icon,
+`logo_url`, is `deploy/nuon/icon.svg` as GitHub serves it. The cost note names no Region, because each customer picks
+their own. An installer without these fields ignores them.
+
 The installer's brand colour is not one of Nuon's fields, so it sits apart, in `deploy/nuon/installer.theme.json`
 (`{ "accent": "#0f766e" }`). An installer that has no use for it can leave it out.
 

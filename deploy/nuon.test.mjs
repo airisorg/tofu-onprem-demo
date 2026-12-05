@@ -1,7 +1,7 @@
 // Nuon's app config in deploy/nuon/, checked for what Nuon's published schemas cannot see: the files sit in Nuon's
 // documented layout, the component builds from the branch the app branch tracks and gets every variable its module
 // needs, every role Nuon's setup stack makes is held to this install's own parts, and the installer settings use only
-// Nuon's installer fields. This file is the same in every app of the demo; only what main.tf names differs.
+// Nuon's installer fields, plus the optional front-page fields Tofu's installer reads. This file is the same in every app of the demo; only what main.tf names differs.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -12,6 +12,13 @@ const PREFIX = /^locals \{\s*name\s*= "([a-z]+)-\$\{var\.install_id\}"/m.exec(re
 const INSTALL = '{{.nuon.install.id}}';
 /** The fields of Nuon's installer config (https://docs.nuon.co/config-ref/installer.md). */
 const INSTALLER_FIELDS = ['name', 'description', 'slug', 'apps', 'documentation_url', 'community_url', 'homepage_url', 'github_url', 'logo_url', 'favicon_url', 'og_image_url', 'demo_url', 'post_install_markdown', 'copyright_markdown', 'footer_markdown'];
+/**
+ * The optional fields Tofu's installer draws its front page from (tofu-nuon-installer docs/TOFU.md, "The front page's
+ * fields"; its rule is common/installerConfig.ts). The installer drops a field it cannot read, and the page then loses
+ * that section without a word, so each is held here to the installer's own shape.
+ */
+const FRONT_PAGE_FIELDS = ['tagline', 'vendor_name', 'licence', 'licence_url', 'support_url', 'screenshots', 'highlights', 'resources', 'cost'];
+const LIST_MAX = { screenshots: 6, highlights: 6, resources: 24 };
 
 /** The config files in deploy/nuon, but for the Terraform module beside them, which is code. */
 function configFiles(dir = '') {
@@ -68,7 +75,7 @@ test('the Nuon config is a standard app config folder, with the installer settin
     assert.ok(files.includes(want), want);
   }
   assert.ok(components().length >= 1);
-  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|cloudformation\/[a-z-]+\.json|[a-z]+\.toml|installer(\.theme|\.tofu)?\.json)$/, f);
+  for (const f of files) assert.match(f, /^(components\/\d+-[a-z0-9-]+\.toml|permissions\/[a-z-]+\.(toml|json)|cloudformation\/[a-z-]+\.json|[a-z]+\.toml|installer(\.theme|\.tofu)?\.json|icon\.svg)$/, f);
   const meta = nuon('metadata.toml');
   assert.ok(meta.version && meta.description && meta.display_name);
   assert.ok(meta.readme.startsWith(`# ${meta.display_name}\n`));
@@ -221,15 +228,65 @@ test('the deprovision role can only read and delete', () => {
   }
 });
 
+test('the front page\'s fields have the shape Tofu\'s installer reads, so none is dropped, and the cost names no Region', () => {
+  const installer = JSON.parse(read('./nuon/installer.json'));
+  const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const filled = (v) => typeof v === 'string' && v.trim() !== '';
+  const only = (o, keys, where) => { for (const k of Object.keys(o)) assert.ok(keys.includes(k), `${where}: the installer reads no "${k}"`); };
+  for (const key of ['tagline', 'vendor_name', 'licence']) if (key in installer) assert.ok(filled(installer[key]), `${key} is text`);
+  if ('support_url' in installer) assert.match(installer.support_url, /^(https:\/\/|mailto:)/);
+  const items = (key, check) => {
+    if (!(key in installer)) return;
+    assert.ok(Array.isArray(installer[key]) && installer[key].length >= 1 && installer[key].length <= LIST_MAX[key], `${key}: 1 to ${LIST_MAX[key]} items`);
+    installer[key].forEach((item, i) => { assert.ok(object(item), `${key}[${i}] is an object`); check(item, `${key}[${i}]`); });
+  };
+  items('screenshots', (s, where) => {
+    only(s, ['src', 'alt', 'width', 'height'], where);
+    assert.match(s.src, /^(https:\/\/|\/[^/])/, `${where}: src is an https URL or a path the installer serves`);
+    assert.ok(!s.src.includes('..'), where);
+    assert.ok(filled(s.alt), `${where}: alt says what the picture shows`);
+    for (const k of ['width', 'height']) assert.ok(Number.isInteger(s[k]) && s[k] >= 1 && s[k] <= 10000, `${where}: ${k} in whole pixels`);
+  });
+  items('highlights', (h, where) => {
+    only(h, ['title', 'text'], where);
+    assert.ok(filled(h.title), `${where}: title`);
+    if ('text' in h) assert.ok(filled(h.text), `${where}: text`);
+  });
+  items('resources', (r, where) => {
+    only(r, ['name', 'detail'], where);
+    assert.ok(filled(r.name), `${where}: name`);
+    if ('detail' in r) assert.ok(filled(r.detail), `${where}: detail`);
+  });
+  if ('cost' in installer) {
+    const { cost } = installer;
+    assert.ok(object(cost));
+    only(cost, ['monthly', 'hourly', 'note'], 'cost');
+    assert.ok('monthly' in cost || 'hourly' in cost, 'cost gives monthly or hourly');
+    for (const k of ['monthly', 'hourly']) if (k in cost) assert.ok(Number.isFinite(cost[k]) && cost[k] >= 0, `cost.${k} in US dollars`);
+    if ('note' in cost) {
+      assert.ok(filled(cost.note));
+      // A customer installs into the Region they choose, so the note holds for every one and names none.
+      assert.ok(!/\b[a-z]{2}(-gov)?-[a-z]+-\d\b|\bregion\b|\b(US|EU|Asia Pacific|Canada|South America|Middle East|Africa|Europe) \(?(East|West|Central|North|South)|Ohio|Virginia|Oregon|California|Ireland|Frankfurt|London|Paris|Stockholm|Milan|Tokyo|Seoul|Osaka|Sydney|Mumbai|Singapore|Jakarta|Montreal|Sao Paulo|São Paulo|Bahrain|Cape Town/i.test(cost.note), `cost.note names a Region: ${cost.note}`);
+    }
+  }
+  for (const key of FRONT_PAGE_FIELDS.filter((k) => k in installer)) assert.ok(!/\{\{|\}\}|\$\{/.test(JSON.stringify(installer[key])), `${key} holds a template value`);
+});
+
 test('the installer settings use only Nuon\'s installer fields, name this app and repo, and read well with no template values; the colour sits apart', () => {
   const installer = JSON.parse(read('./nuon/installer.json'));
-  for (const key of Object.keys(installer)) assert.ok(INSTALLER_FIELDS.includes(key), `${key} is not one of Nuon's installer fields`);
+  for (const key of Object.keys(installer)) assert.ok(INSTALLER_FIELDS.includes(key) || FRONT_PAGE_FIELDS.includes(key), `${key} is not one of Nuon's installer fields or the front page's`);
   const meta = nuon('metadata.toml');
   const repo = nuon('branch.toml').public_repo.repo;
   assert.equal(installer.name, meta.display_name);
   assert.ok(installer.description && installer.post_install_markdown);
   assert.equal(installer.github_url, `https://github.com/${repo}`);
-  for (const key of INSTALLER_FIELDS.filter((k) => k.endsWith('_url') && installer[k])) {
+  // The icon may be a file of this repo's that GitHub serves as it is: raw.githubusercontent.com/<repo>/<branch>/<path>.
+  const raw = new RegExp(`^https://raw\\.githubusercontent\\.com/${repo.replaceAll('.', '\\.')}/[A-Za-z0-9._-]+/(deploy/nuon/[a-z0-9-]+\\.(svg|png))$`);
+  for (const key of [...INSTALLER_FIELDS, ...FRONT_PAGE_FIELDS].filter((k) => k.endsWith('_url') && installer[k])) {
+    if (key === 'logo_url' && raw.test(installer[key])) {
+      assert.ok(existsSync(new URL(`../${raw.exec(installer[key])[1]}`, import.meta.url)), `${key} names a file this repo has`);
+      continue;
+    }
     assert.ok(installer[key].startsWith(`https://github.com/${repo}`), `${key} links to this repo`);
   }
   for (const [key, value] of Object.entries(installer)) {

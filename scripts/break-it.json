@@ -1264,5 +1264,90 @@
     "file": "deploy/cost.mjs",
     "from": "export const tabsThatFit = (rate, pace, share = 0.5)",
     "to": "export const tabsThatFit = (rate, pace, share = 1)"
+  },
+  {
+    "name": "the front page's cost note names a Region",
+    "file": "deploy/nuon/installer.json",
+    "from": "AWS bills you directly.",
+    "to": "AWS bills you directly, in US East (Ohio)."
+  },
+  {
+    "name": "the front page's cost note names a Region by its code",
+    "file": "deploy/nuon/installer.json",
+    "from": "AWS bills you directly.",
+    "to": "AWS bills you directly (us-east-2 prices)."
+  },
+  {
+    "name": "the front page's month drifts from the sums",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"monthly\": 66,",
+    "to": "\"monthly\": 60,"
+  },
+  {
+    "name": "the front page's note gives the installer's part wrong",
+    "file": "deploy/nuon/installer.json",
+    "from": "are $64 of it",
+    "to": "are $60 of it"
+  },
+  {
+    "name": "a screenshot says nothing of what it shows",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"alt\": \"The notes page: a box to write a note, a pinned note and the team's other notes\",",
+    "to": "\"alt\": \"\","
+  },
+  {
+    "name": "a screenshot's width is not whole pixels",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"width\": 1600,",
+    "to": "\"width\": \"1600\","
+  },
+  {
+    "name": "a highlight gains a field the installer does not read",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"title\": \"Live for everyone\",",
+    "to": "\"title\": \"Live for everyone\",\n      \"icon\": \"bolt\","
+  },
+  {
+    "name": "a part the app creates has no name",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"name\": \"Notes table\",",
+    "to": "\"name\": \"\","
+  },
+  {
+    "name": "the cost gives neither a month nor an hour",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"monthly\": 66,",
+    "to": "\"yearly\": 792,"
+  },
+  {
+    "name": "the icon names a file the repo does not have",
+    "file": "deploy/nuon/installer.json",
+    "from": "/deploy/nuon/icon.svg\"",
+    "to": "/deploy/nuon/logo.svg\""
+  },
+  {
+    "name": "the icon is served from another repo",
+    "file": "deploy/nuon/installer.json",
+    "from": "raw.githubusercontent.com/airisorg/tofu-onprem-demo/",
+    "to": "raw.githubusercontent.com/example/other/"
+  },
+  {
+    "name": "the licence link leaves this repo",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"licence_url\": \"https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE\"",
+    "to": "\"licence_url\": \"https://example.com/LICENSE\""
+  },
+  {
+    "name": "the vendor's name is empty",
+    "file": "deploy/nuon/installer.json",
+    "from": "\"vendor_name\": \"Tofu\",",
+    "to": "\"vendor_name\": \"\","
+  },
+  {
+    "name": "sham: a highlight's words change (harmless)",
+    "file": "deploy/nuon/installer.json",
+    "from": "Other people's notes show up without a reload.",
+    "to": "Other people's notes appear without a reload.",
+    "harmless": true
   }
 ]
