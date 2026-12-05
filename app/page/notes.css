@@ -84,12 +84,18 @@ button, .ghost, .primary {
 .primary:hover:not(:disabled) { background: var(--accent-hover); }
 .primary:active:not(:disabled) { background: var(--accent-press); transform: translateY(1px); }
 .primary:disabled { opacity: 0.6; cursor: default; }
-/* Working: a spinner inside the button, its words kept, so its size never changes. */
-.primary[aria-busy="true"] { opacity: 0.85; cursor: progress; }
-.primary[aria-busy="true"]::before {
-  content: ''; width: 15px; height: 15px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+/* Working: the button's words change (Sending…) beside a spinner. Both sets of words sit in the same grid cell, the
+   other one hidden, so the button keeps its width. A working button is not dimmed: it is busy, not unavailable. */
+button:has(> .busy) { display: inline-grid; justify-items: center; }
+button > .idle, button > .busy { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: inherit; }
+button > .busy, button[aria-busy="true"] > .idle { visibility: hidden; }
+button[aria-busy="true"] > .busy { visibility: visible; }
+button[aria-busy="true"], button[aria-busy="true"]:disabled { opacity: 1; cursor: progress; }
+.spin {
+  width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
   animation: spin 0.7s linear infinite; flex: none;
 }
+.icon .spin { width: 13px; height: 13px; margin: 1.5px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ghost { background: transparent; color: var(--ink-2); padding: 7px 11px; font-weight: 550; font-size: 14px; transition: background-color 0.12s ease; }
 .ghost:hover:not(:disabled) { background: var(--code-bg); color: var(--ink); }
@@ -227,6 +233,13 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
 .note .edit-row, .note .confirm-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-bottom: 6px; }
 .note .confirm-row p { color: var(--bad); font-size: 14px; font-weight: 550; margin-right: auto; }
 .note.leaving { opacity: 0.4; transition: opacity 0.15s ease; }
+/* A note that just arrived from someone else, or that they changed, glows for a moment. */
+.note.arrived { animation: arrived 2s ease-out; }
+@keyframes arrived { from { background: var(--accent-soft); border-color: var(--accent); } }
+.note.pinned.arrived { animation-name: arrived-pinned; }
+@keyframes arrived-pinned { from { border-color: var(--accent); } }
+/* An open note someone else changed meanwhile: one quiet line above its buttons. */
+.note .held { color: var(--muted); font-size: 13.5px; }
 
 .empty {
   border: 1px dashed var(--line-2); border-radius: var(--radius); padding: 32px 24px; display: grid; gap: 12px;
@@ -274,7 +287,11 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
   .bar-actions { width: 100%; justify-content: space-between; }
   .keys { display: none; }
   .composer-row input { flex: 1 1 140px; }
-  .icon span { display: none; }
+  .icon .words { display: none; }
   .icon { padding: 6px; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+  .spin { animation-duration: 1.6s; }
+  .note.arrived { animation: none; }
+}

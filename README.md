@@ -18,7 +18,8 @@ You need Node.js 22 or newer. You don't need an AWS account or `npm install`, be
 Open the address it prints and sign in with any email: the sign-in code is printed in the terminal, where Cognito
 would email it. Your notes are kept in memory until you stop it.
 
-The page can write, edit, pin, search and delete notes. **Export** saves every note as one Markdown file. The
+The page can write, edit, pin, search and delete notes. Other people's notes and edits show within 3 seconds, with
+no reload. **Export** saves every note as one Markdown file. The
 **Running in your AWS account** panel shows the account, Region and table the notes live in, and how long each
 request took.
 
@@ -121,10 +122,10 @@ Prices for US East (Ohio), read 2026-11-27; API Gateway's, $1.00 per million req
 
 | | A month |
 |---|---|
-| A team of 20, about 100 requests a person each workday | about $0.48 (mostly Cognito and data out) |
-| The most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, the table full at 5,000 notes, 20 people active and 45 more signed up every day | $584.55 |
-| The same with no throttle (`max_concurrent_requests = 0`), in a new AWS account (10 Lambda functions at once) | $526,512.98 |
-| The same with no throttle, once AWS lets the account run 1,000 at once | $580,895.40 |
+| A team of 20, each with the page in view 2 hours a workday (2,400 checks for changes) and about 100 other requests | about $2.10 (half of it API Gateway) |
+| The most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, the table full at 5,000 notes, 20 people active and 45 more signed up every day | $586.06 |
+| The same with no throttle (`max_concurrent_requests = 0`), in a new AWS account (10 Lambda functions at once) | $526,563.12 |
+| The same with no throttle, once AWS lets the account run 1,000 at once | $583,681.08 |
 | Nuon adds, always on: installer machine, network exit, its public address | $63.95 |
 
 The API in front of the function lets 3 requests a second through and answers the rest itself with 429 Too Many
@@ -135,6 +136,17 @@ and takes one of up to 10 MB, so the ceiling counts every request as 20; a typic
 With 0 there is no throttle: API Gateway takes, and bills, up to its own limit for the account (10,000 requests a
 second), which is why the two ceilings without it are so much higher. The table is also capped, at 25 reads and 5
 writes a second, and a team keeps at most 5,000 notes. Sign-in emails cost nothing.
+
+**Checks for changes.** While its tab is in view, the page asks every 3 seconds whether any note changed, and at once
+when the tab comes back into view; a hidden tab asks nothing. While nothing changed, the answer is 304 with no body,
+after one read of one small item: about $1.60 a million checks, $1 of it API Gateway's. The notes are read again
+only after someone changes one. These checks are most of a typical month's bill.
+
+They also count against the throttle. Each tab in view asks a third of a request a second, so at the default 3 a
+second, 9 tabs in view would use all of it. When AWS answers busy, the page waits longer before its next check, up to
+30 seconds, and other requests try again after a moment, so changes show later rather than fail. A team that keeps
+more than about 4 tabs in view at once should raise `max_concurrent_requests` (up to 10, about 15 tabs at half of
+it). That raises the most a month can cost, as above; the checks do not, since the throttle bounds them.
 
 Not counted: requests over the throttle, which AWS turns away, and the answers AWS itself sends, with their
 connections' TLS handshakes; AWS does not say whether it bills those bytes.

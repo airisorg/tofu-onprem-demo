@@ -71,14 +71,20 @@ const cents = (usd) => Math.round(usd * 100) / 100;
 // (measured from a function URL on 2026-11-28, before the API went in front of it, and not measured again from the
 // API's address; AWS does not say whether it bills these bytes, so they are counted), and every packet carries its own
 // IP and TCP headers. API Gateway bills what it sends at the same data transfer prices.
-export const ANSWER_BYTES = 17_000;
+export const ANSWER_BYTES = 19_000;
+// The page's check for changes, while nothing has changed: a 304 with no body, its headers and API Gateway's.
+export const CHECK_BYTES = 1_000;
+// How often a page in view checks for changes (app/page/notes.js CHECK_MS), and how long a typical person keeps it in view.
+export const CHECK_SECONDS = 3;
+const IN_VIEW_HOURS = 2;
 const TLS_BYTES = 6_000;
 const PACKET_OVERHEAD = 1.06; // 52 to 72 bytes of headers in each packet of up to 1,500
 // An answer that carries notes sends at most ANSWER_BYTES more than JSON_GROWTH times the bytes of the notes it read or
 // wrote, as DynamoDB counts them: in JSON a quote mark or a line break takes two bytes, and a short note's id and times
 // take more than they do in the table. So each request is counted at ANSWER_BYTES, and the table's caps bound the rest.
-// app/aws.test.mjs checks every kind of answer with the worst notes. Every read the app makes is eventually
-// consistent: 8 KB a read unit.
+// app/aws.test.mjs checks every kind of answer with the worst notes. The reads are eventually consistent, 8 KB a read
+// unit, except a list's first page, read consistently (4 KB a unit) so it is never older than the version it carries.
+// That first page goes out only when a note has changed; counting every unit at 8 KB errs high.
 export const JSON_GROWTH = 2;
 const READ_UNIT_BYTES = 8 * 1024;
 const WRITE_UNIT_BYTES = 1024;
@@ -109,11 +115,17 @@ function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
 
 /**
  * A team of 20 on a working month: what each person does is a guess; the prices are AWS's. Most requests are the
- * page's refresh every 30 seconds, whose answer is the newest 50 notes: about 23 KB when notes are 300 characters.
- * The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks for about one code a month, or two with a
- * second browser.
+ * page's check for changes, every 3 seconds while its tab is in view, never while it is hidden: here a tab in view 2
+ * hours a workday, 2,400 checks. While nothing has changed a check is an empty 304 after one read of one small item.
+ * The other requests are mostly the notes read again after someone changed one: the newest 50 notes, about 23 KB when
+ * notes are 300 characters, read consistently. The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks
+ * for about one code a month, or two with a second browser.
  */
-const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
+const TYPICAL = Object.freeze({
+  people: 20, workdays: 21, notesPerPersonDay: 5, storedGb: 0.01, codesPerPersonMonth: 2,
+  requestsPerPersonDay: 100, readUnitsPerRequest: 6, secondsPerRequest: 0.03, bytesPerRequest: 24_000,
+  checksPerPersonDay: IN_VIEW_HOURS * 3600 / CHECK_SECONDS, readUnitsPerCheck: 0.5, secondsPerCheck: 0.01, bytesPerCheck: CHECK_BYTES,
+});
 
 /** The sign-in line of a month: Cognito's active users. Its own email sends the codes, at no charge. */
 function signInLines(p, t) {
@@ -125,16 +137,19 @@ function signInLines(p, t) {
  * each: its line comes after Lambda's.
  */
 export function typicalMonth(p = PRICES, t = TYPICAL) {
-  const requests = t.people * t.requestsPerPersonDay * t.workdays;
-  // Each code also writes its counts in the table.
-  const writes = t.people * t.notesPerPersonDay * t.workdays + t.people * t.codesPerPersonMonth * WRITES_PER_CODE;
+  const others = t.people * t.requestsPerPersonDay * t.workdays;
+  const checks = t.people * t.checksPerPersonDay * t.workdays;
+  const requests = others + checks;
+  // Each change also moves the notes' version, and each code writes its counts in the table.
+  const writes = 2 * t.people * t.notesPerPersonDay * t.workdays + t.people * t.codesPerPersonMonth * WRITES_PER_CODE;
+  const seconds = others * t.secondsPerRequest + checks * t.secondsPerCheck;
   return [
     ...signInLines(p, t),
-    { part: 'lambda', usd: requests / 1e6 * p.lambdaPerMillionRequests + requests * t.secondsPerRequest * (MEMORY_MB / 1024) * p.lambdaPerGbSecond, requests },
+    { part: 'lambda', usd: requests / 1e6 * p.lambdaPerMillionRequests + seconds * (MEMORY_MB / 1024) * p.lambdaPerGbSecond, requests },
     { part: 'api', usd: requests / 1e6 * p.apiPerMillionRequests, requests },
-    { part: 'dynamodb', usd: requests * t.readUnitsPerRequest / 1e6 * p.dynamoPerMillionReads + writes / 1e6 * p.dynamoPerMillionWrites + t.storedGb * (p.dynamoPerGbMonth + p.backupPerGbMonth) },
+    { part: 'dynamodb', usd: (others * t.readUnitsPerRequest + checks * t.readUnitsPerCheck) / 1e6 * p.dynamoPerMillionReads + writes / 1e6 * p.dynamoPerMillionWrites + t.storedGb * (p.dynamoPerGbMonth + p.backupPerGbMonth) },
     { part: 'logs', usd: requests * LOG_BYTES / GB * p.logsPerGbWritten },
-    { part: 'data out', usd: dataOutUsd(requests * t.bytesPerRequest * PACKET_OVERHEAD / GB, p.dataOutTiers) },
+    { part: 'data out', usd: dataOutUsd((others * t.bytesPerRequest + checks * t.bytesPerCheck) * PACKET_OVERHEAD / GB, p.dataOutTiers) },
   ].map((line) => ({ ...line, usd: Math.max(0.01, cents(line.usd)) }));
 }
 

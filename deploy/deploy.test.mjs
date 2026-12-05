@@ -246,3 +246,14 @@ test('the README\'s costs are the ones deploy/cost.mjs works out', async () => {
   const fixed = Object.values(nuonFixed()).reduce((a, b) => a + b, 0);
   assert.ok(row('Nuon adds').endsWith(`| ${usd(Math.round(fixed * 100) / 100)} |`), 'Nuon fixed');
 });
+
+test('the cost of the checks for changes is counted at the page\'s own pace', async () => {
+  const { CHECK_SECONDS, typicalMonth } = await import('./cost.mjs');
+  const page = read('../app/page/notes.js');
+  assert.equal(Number(/const CHECK_MS = (\d+);/.exec(page)?.[1]), CHECK_SECONDS * 1000, 'the page checks as often as the estimate counts');
+  assert.ok(read('../README.md').includes(`every ${CHECK_SECONDS} seconds`));
+  assert.ok(read('../README.md').includes(`| A team of 20, each with the page in view 2 hours a workday (${(2 * 3600 / CHECK_SECONDS).toLocaleString('en-US')} checks for changes)`));
+  // A month's checks: 20 people, 21 workdays, each billed by API Gateway and Lambda.
+  const api = typicalMonth().find((l) => l.part === 'api');
+  assert.equal(api.requests, 20 * 21 * (100 + 2 * 3600 / CHECK_SECONDS));
+});
