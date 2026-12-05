@@ -34,7 +34,7 @@
         <input name="email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off" maxlength="254" placeholder="name@example.com" required>
       </label>
       <p class="msg" data-error="signin" role="alert"></p>
-      <button type="submit" class="primary wide">Email me a code</button>
+      <button type="submit" class="primary wide"><span class="idle">Email me a code</span><span class="busy"><span class="spin"></span>Sending…</span></button>
       <p class="hint">Everyone who signs in sees the same notes.</p>
     </form>
     <form class="step" data-form="code" novalidate hidden>
@@ -47,11 +47,11 @@
         <input name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength="12" placeholder="6 digits" required>
       </label>
       <p class="msg" data-error="code" role="alert"></p>
-      <button type="submit" class="primary wide">Sign in</button>
+      <button type="submit" class="primary wide"><span class="idle">Sign in</span><span class="busy"><span class="spin"></span>Signing in…</span></button>
       <div class="again">
         <p class="again-note" data-again-note aria-live="polite"></p>
         <div class="again-actions">
-          <button type="button" class="ghost" data-again disabled>Send a new code</button>
+          <button type="button" class="ghost" data-again disabled><span class="idle">Send a new code</span><span class="busy"><span class="spin"></span>Sending…</span></button>
           <button type="button" class="ghost" data-restart>Use another email</button>
         </div>
       </div>
@@ -80,7 +80,7 @@
     </label>
     <nav class="bar-actions" aria-label="Notes">
       <a class="ghost where-link" href="#where"><svg><use href="#i-cloud"/></svg>Your AWS</a>
-      <button type="button" class="ghost" data-export>Export</button>
+      <button type="button" class="ghost" data-export><span class="idle">Export</span><span class="busy"><span class="spin"></span>Exporting…</span></button>
       <button type="button" class="ghost" data-signout>Sign out</button>
     </nav>
   </header>
@@ -94,7 +94,7 @@
           <input name="author" placeholder="Your name" maxlength="60" autocomplete="name" aria-label="Your name">
           <span class="count" data-count hidden></span>
           <span class="keys" aria-hidden="true">⌘ Enter</span>
-          <button type="submit" class="primary">Add note</button>
+          <button type="submit" class="primary"><span class="idle">Add note</span><span class="busy"><span class="spin"></span>Adding…</span></button>
         </div>
       </form>
 
@@ -142,9 +142,9 @@
     <div class="note-foot">
       <span class="note-meta"><span data-author></span><time data-time></time><span data-edited hidden>edited</span></span>
       <span class="note-actions">
-        <button type="button" class="icon" data-act="pin"><svg><use href="#i-pin"/></svg><span data-pin-label>Pin</span></button>
-        <button type="button" class="icon" data-act="edit"><svg><use href="#i-edit"/></svg><span>Edit</span></button>
-        <button type="button" class="icon" data-act="delete"><svg><use href="#i-trash"/></svg><span>Delete</span></button>
+        <button type="button" class="icon" data-act="pin"><span class="idle"><svg><use href="#i-pin"/></svg><span class="words" data-pin-label>Pin</span></span><span class="busy"><span class="spin"></span><span class="words" data-pin-busy>Pinning…</span></span></button>
+        <button type="button" class="icon" data-act="edit"><svg><use href="#i-edit"/></svg><span class="words">Edit</span></button>
+        <button type="button" class="icon" data-act="delete"><svg><use href="#i-trash"/></svg><span class="words">Delete</span></button>
       </span>
     </div>
   </li>

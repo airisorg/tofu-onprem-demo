@@ -20,7 +20,11 @@ export function memoryStore() {
   const notes = new Map();
   const codes = new Map();
   const copy = (n) => ({ ...n });
+  let version = 0; // one more for each add, change and delete, as the DynamoDB store keeps it
   return {
+    async version() {
+      return version;
+    },
     async list(limit, { after = null } = {}) {
       const all = [...notes.values()].sort((a, b) => (a.id < b.id ? 1 : -1)).filter((n) => after === null || n.id < after);
       return { notes: all.slice(0, limit).map(copy), more: all.length > limit };
@@ -29,16 +33,20 @@ export function memoryStore() {
       if (notes.has(note.id)) throw Object.assign(new Error('exists'), { name: 'TransactionCanceledException' });
       if (notes.size >= max) return false;
       notes.set(note.id, copy(note));
+      version += 1;
       return true;
     },
     async update(id, changes, at) {
       const note = notes.get(id);
       if (!note) return null;
       Object.assign(note, changes, changes.text !== undefined ? { updated: at } : {});
+      version += 1;
       return copy(note);
     },
     async remove(id) {
-      return notes.delete(id);
+      if (!notes.delete(id)) return false;
+      version += 1;
+      return true;
     },
     async countCode(hash, { day, max }) {
       const c = codes.get(hash);

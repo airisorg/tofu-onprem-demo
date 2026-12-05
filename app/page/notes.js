@@ -3,6 +3,9 @@
 // access and refresh tokens in this browser's storage, which only this page's one script can read (the content policy
 // lets nothing else run), and sends the access token with each request. The code itself is kept nowhere: not in
 // storage, not in the address, and not in the field once it has been used.
+//
+// While the tab is in view, the page asks every 3 seconds whether any note changed, naming the version it has; the
+// answer is an empty 304 until one has, so other people's notes and edits show within seconds at almost no cost.
 (() => {
   'use strict';
 
@@ -12,12 +15,21 @@
   const NAME_KEY = 'shared-notes:name';
   const SIGN_IN_KEY = 'shared-notes:sign-in'; // { access, refresh, expiresAt }: the tokens, never the code
   const RENEW_EARLY_MS = 60_000; // a token this close to expiring is renewed before it is sent
-  const REFRESH_MS = 30_000;
+  const CHECK_MS = 3000; // how often a page in view asks whether any note changed
+  const CHECK_MOST_MS = 30_000; // the longest it waits between two asks, after busy answers
+  const SLOW_MS = 3000; // a button still working after this long says so in a quiet line
   const MAX_TEXT = 4000;
   const MAX_SHOWN = 500; // notes the page holds; export has them all
   const BUSY = 'The notes are busy. Try again in a moment.';
 
   const state = { notes: [], more: false, session: null, tokens: null, step: null, query: '', busy: new Set(), trace: [] };
+  // The live check: the notes' version this page shows (null until the first list), whether an ask is out, how many
+  // asks to skip after a busy answer and how many it skips now, this person's own changes so far (a list read while
+  // one was made may lack it, so it is not shown), and the notes that just arrived from others, marked for a moment.
+  const live = { version: null, checking: false, backoff: 0, skip: 0, writes: 0, arrived: new Set() };
+  // A note open for editing, or asking "Delete this note for everyone?", stays as the person opened it while others
+  // change it: the newer copy waits here (null once someone deleted it) until they close it.
+  const held = new Map();
   // Sign-in's clocks, each a time in ms or 0: when this address may ask for another code (on the code step, and on the
   // email step after a refusal), and when the day's sign-in emails come back.
   const clocks = { again: 0, emailWait: 0, reset: 0 };
@@ -29,7 +41,8 @@
   }
 
   // What each request does, in words, for the panel's list of recent requests.
-  function describe(method, path, body) {
+  function describe(method, path, body, etag) {
+    if (etag) return 'Check for changes';
     if (path === '/api/sign-in') return 'Email a sign-in code';
     if (path === '/api/session') return { POST: 'Sign in with the code', GET: 'Check sign-in' }[method];
     if (path === '/api/session/refresh') return 'Renew sign-in';
@@ -45,7 +58,8 @@
   // The sign-in steps themselves carry no token; every other request needs one.
   const OPEN = new Set(['POST /api/sign-in', 'POST /api/session', 'POST /api/session/refresh', 'POST /api/sign-out']);
 
-  async function api(method, path, body, { tries = 3, renewed = false } = {}) {
+  // `etag` asks only whether the notes changed since that version: the answer is { unchanged: true } while not.
+  async function api(method, path, body, { tries = 3, renewed = false, etag = null } = {}) {
     const signed = !OPEN.has(`${method} ${path.split('?')[0]}`);
     if (signed && state.tokens && Date.now() > state.tokens.expiresAt - RENEW_EARLY_MS) await renew();
     for (let attempt = 0; ; attempt += 1) {
@@ -57,6 +71,7 @@
           headers: {
             ...(body ? { 'Content-Type': 'application/json' } : {}),
             ...(signed && state.tokens ? { Authorization: `Bearer ${state.tokens.access}` } : {}),
+            ...(etag ? { 'If-None-Match': etag } : {}),
           },
           body: body ? JSON.stringify(body) : undefined,
           credentials: 'omit',
@@ -65,10 +80,10 @@
       } catch {
         throw new Problem(0, "Can't reach your notes. Check your connection, then try again.");
       }
-      record(describe(method, path, body), res, performance.now() - started);
+      record(describe(method, path, body, etag), res, performance.now() - started);
       // An access token that has expired, or was refused, is renewed once with the refresh token, and the request
       // sent again.
-      if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true });
+      if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true, etag });
       // Busy (AWS throttled a request): wait a moment and try again. An answer that asks for a long wait (too many wrong
       // codes) is shown instead.
       const wait = Number(res.headers.get('Retry-After')) || 0;
@@ -76,6 +91,7 @@
         await sleep(wait ? wait * 1000 : Math.min(400 * 3 ** attempt, 4000));
         continue;
       }
+      if (res.status === 304) return { unchanged: true };
       if (res.status === 204) return null;
       if (res.ok) return res.json();
       const data = await res.json().catch(() => null);
@@ -91,6 +107,7 @@
 
   // ---- Recent requests (the AWS panel) ------------------------------------------------------------------------------
 
+  // Checks in a row that found no change share one line, which counts them, so they never push the others out.
   function record(what, res, roundTripMs) {
     const timing = {};
     for (const part of (res.headers.get('Server-Timing') ?? '').split(',')) {
@@ -98,8 +115,13 @@
       if (m) timing[m[1]] = Number(m[2]);
     }
     const server = Object.values(timing).reduce((a, b) => a + b, 0);
-    state.trace.unshift({ what, status: res.status, timing, server, roundTripMs, at: new Date() });
-    state.trace.length = Math.min(state.trace.length, 8);
+    const top = state.trace[0];
+    if (res.status === 304 && top?.status === 304 && top.what === what) {
+      Object.assign(top, { timing, server, roundTripMs, at: new Date(), times: top.times + 1, fresh: false });
+    } else {
+      state.trace.unshift({ what, status: res.status, timing, server, roundTripMs, at: new Date(), times: 1, fresh: true });
+      state.trace.length = Math.min(state.trace.length, 8);
+    }
     renderTrace();
   }
 
@@ -113,7 +135,8 @@
       // The first check on a fresh browser answers 401: an expected "not signed in yet", not a failure.
       const signedOut = t.what === 'Check sign-in' && t.status === 401;
       if (signedOut) parts.unshift('not signed in yet');
-      const li = el('li', { class: `${t.status >= 400 && !signedOut ? 'bad' : ''} ${i === 0 ? 'fresh' : ''}`.trim() },
+      if (t.status === 304) parts.unshift(t.times > 1 ? `no change, ${t.times} times` : 'no change');
+      const li = el('li', { class: `${t.status >= 400 && !signedOut ? 'bad' : ''} ${i === 0 && t.fresh ? 'fresh' : ''}`.trim() },
         el('b', {}, t.what),
         el('span', { class: 'ms', title: 'Round trip from this browser' }, ms(t.roundTripMs)),
         el('small', {}, `${t.status} · ${parts.join(' · ') || 'no server timing'}`));
@@ -303,17 +326,26 @@
     return err.message;
   }
 
-  // A button that is working: disabled, with a spinner inside it (aria-busy), until `work` is done.
-  async function pending(button, work) {
+  // A button that is working, until `work` is done: disabled, and (aria-busy) its words change to its working words
+  // (Sending…) beside a spinner. Each such button holds both sets of words in one place, one hidden, so its width
+  // never changes. `slow`, [line, words], shows a quiet line once it has worked SLOW_MS, such as "Still sending…".
+  async function pending(button, work, slow = null) {
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
+    const timer = slow ? setTimeout(() => showError(slow[0], slow[1], null, true), SLOW_MS) : 0;
     try {
       return await work();
     } finally {
+      clearTimeout(timer);
+      if (slow && $(`[data-error="${slow[0]}"]`)?.textContent === slow[1]) showError(slow[0], '');
       button.setAttribute('aria-busy', 'false');
       button.disabled = false;
     }
   }
+
+  /** A button with its working words beside it, as pending() shows them: <span class="idle"> and <span class="busy">. */
+  const busyButton = (attrs, words, busyWords) => el('button', { type: 'button', ...attrs },
+    el('span', { class: 'idle' }, words), el('span', { class: 'busy' }, el('span', { class: 'spin' }), busyWords));
 
   // ---- The tokens ---------------------------------------------------------------------------------------------------
 
@@ -373,48 +405,106 @@
 
   // The newest MAX_SHOWN notes, asked for a page at a time.
   async function loadNotes({ quiet = false } = {}) {
+    const writes = live.writes;
     try {
-      const notes = [];
-      let next = null;
-      do {
-        const page = await api('GET', `/api/notes${next ? `?after=${next}` : ''}`);
-        notes.push(...page.notes);
-        next = page.next;
-      } while (next && notes.length < MAX_SHOWN);
-      state.notes = notes.slice(0, MAX_SHOWN);
-      state.more = Boolean(next) || notes.length > MAX_SHOWN;
+      await takeNotes(await api('GET', '/api/notes'), writes);
       banner('');
-      render();
     } catch (err) {
       if (!quiet && err.status !== 401) banner(err.message);
     }
   }
 
-  // The refresh every 30 seconds asks only for the newest page: new notes, and changes to recent ones, at a small cost
-  // to the table. The older notes it keeps as they were; all are read again when the page comes back into view.
-  async function loadNewest() {
-    try {
-      const page = await api('GET', '/api/notes');
-      const oldest = page.next && page.notes.length ? page.notes[page.notes.length - 1].id : null;
-      const notes = [...page.notes, ...(oldest ? state.notes.filter((n) => n.id < oldest) : [])];
-      state.notes = notes.slice(0, MAX_SHOWN);
-      state.more = oldest ? state.more || notes.length > MAX_SHOWN : false;
-      render();
-    } catch { /* the next refresh tries again */ }
+  // A first page and the pages after it, up to MAX_SHOWN notes in all.
+  async function withLaterPages(first) {
+    const notes = [...first.notes];
+    let next = first.next;
+    while (next && notes.length < MAX_SHOWN) {
+      const page = await api('GET', `/api/notes?after=${next}`);
+      notes.push(...page.notes);
+      next = page.next;
+    }
+    return { notes, next };
   }
 
-  // A refresh never redraws over a note someone is editing or about to delete.
-  const editingNow = () => $('.note [data-edit-text], .note .confirm-row') !== null;
+  // A first page in, with the pages after it: shown, with the version it carries. A list read while this person
+  // changed a note may lack that change, so it is dropped and the next check reads again. A note open for editing
+  // keeps the copy the person opened (see `held`).
+  async function takeNotes(first, writes) {
+    const { notes, next } = await withLaterPages(first);
+    if (writes !== live.writes) return;
+    const before = new Map(state.notes.map((n) => [n.id, n]));
+    const open = openIds();
+    for (const id of open) {
+      const mine = before.get(id);
+      if (!mine) continue;
+      const at = notes.findIndex((n) => n.id === id);
+      if (at === -1) {
+        held.set(id, null);
+        notes.push(mine);
+        notes.sort((a, b) => (a.id < b.id ? 1 : -1));
+      } else if (notes[at].text !== mine.text || notes[at].updated !== mine.updated || notes[at].pinned !== mine.pinned) {
+        held.set(id, notes[at]);
+        notes[at] = mine;
+      } else {
+        held.delete(id);
+      }
+    }
+    // Notes that are new or changed since the last list, from someone else, are marked for a moment. The first list
+    // marks nothing.
+    live.arrived = new Set(before.size || live.version !== null
+      ? notes.filter((n) => !open.has(n.id) && (!before.has(n.id) || before.get(n.id).text !== n.text)).map((n) => n.id)
+      : []);
+    state.notes = notes.slice(0, MAX_SHOWN);
+    state.more = Boolean(next) || notes.length > MAX_SHOWN;
+    live.version = first.version ?? null;
+    render();
+    live.arrived = new Set();
+  }
 
-  function render() {
+  // Every CHECK_MS while the tab is in view, at once when it comes back into view: has any note changed? While none
+  // has, the answer is an empty 304. Never while the tab is hidden. A busy answer (AWS's throttle) is not tried again:
+  // the next asks are skipped, more after each busy one, so a page waits at most CHECK_MOST_MS.
+  async function check() {
+    if (!state.session || live.checking || document.visibilityState !== 'visible') return;
+    live.checking = true;
+    const writes = live.writes;
+    try {
+      const page = await api('GET', '/api/notes', null, { tries: 1, etag: live.version === null ? null : `"${live.version}"` });
+      if (!page.unchanged) await takeNotes(page, writes);
+      live.backoff = 0;
+    } catch (err) {
+      if ([0, 429, 503].includes(err.status)) {
+        live.backoff = Math.min(live.backoff * 2 || 1, CHECK_MOST_MS / CHECK_MS - 1);
+        live.skip = live.backoff;
+      }
+    } finally {
+      live.checking = false;
+    }
+  }
+
+  /** The notes open for editing or for "Delete this note for everyone?", by id. */
+  const openIds = () => new Set($$('.note').filter((n) => $('[data-edit-text], .confirm-row', n)).map((n) => n.dataset.id));
+
+  // The lists, redrawn. A note open for editing or deleting stays open and is never moved, so the person's words, the
+  // caret and the focus stay put, unless `close` names it: then it closes, and a newer copy held for it is shown.
+  function render({ close = null } = {}) {
+    const open = openIds();
+    open.delete(close);
+    for (const [id, fresh] of held) {
+      if (open.has(id)) continue;
+      held.delete(id);
+      state.notes = fresh ? state.notes.map((n) => (n.id === id ? fresh : n)) : state.notes.filter((n) => n.id !== id);
+    }
     const q = state.query.trim().toLowerCase();
-    const matches = (n) => !q || n.text.toLowerCase().includes(q) || n.author.toLowerCase().includes(q);
+    const matches = (n) => open.has(n.id) || !q || n.text.toLowerCase().includes(q) || n.author.toLowerCase().includes(q);
     const shownNotes = state.notes.filter(matches);
     const pinned = shownNotes.filter((n) => n.pinned);
     const rest = shownNotes.filter((n) => !n.pinned);
+    const kept = new Map($$('.note').filter((n) => open.has(n.dataset.id)).map((n) => [n.dataset.id, n]));
 
-    $('[data-list="pinned"]').replaceChildren(...pinned.map((n) => noteItem(n, q)));
-    $('[data-list="all"]').replaceChildren(...rest.map((n) => noteItem(n, q)));
+    place($('[data-list="pinned"]'), pinned.map((n) => kept.get(n.id) ?? noteItem(n, q)));
+    place($('[data-list="all"]'), rest.map((n) => kept.get(n.id) ?? noteItem(n, q)));
+    for (const [id, item] of kept) heldLine(item, id);
     $('[data-group="pinned"]').hidden = pinned.length === 0;
     $('[data-group="all"]').hidden = rest.length === 0;
     $('[data-group-title]').textContent = pinned.length ? 'Other notes' : 'Notes';
@@ -425,10 +515,40 @@
     found.textContent = q ? (shownNotes.length ? `${shownNotes.length} of ${state.notes.length} notes match.` : 'No notes match your search.') : '';
   }
 
+  // A list's notes in this order. A note already in place is left there and the others go around it: moving an
+  // element out of the page, even for a moment, takes the focus and the caret out of it.
+  function place(list, items) {
+    const want = new Set(items);
+    for (const child of [...list.children]) if (!want.has(child)) child.remove();
+    let at = list.firstElementChild;
+    for (const item of items) {
+      if (item === at) at = at.nextElementSibling;
+      else list.insertBefore(item, at);
+    }
+  }
+
+  // One quiet line in an open note that someone else changed or deleted meanwhile.
+  function heldLine(item, id) {
+    const fresh = held.get(id);
+    const editing = $('[data-edit-text]', item) !== null;
+    const words = !held.has(id) ? ''
+      : fresh === null ? 'Deleted by someone else.'
+        : fresh.text === noteOf(id)?.text ? ''
+          : editing ? 'Edited by someone else. Save keeps yours.' : 'Edited by someone else.';
+    let line = $('[data-held]', item);
+    if (!words) return line?.remove();
+    if (!line) {
+      line = el('p', { class: 'held', 'data-held': '', role: 'status' });
+      item.insertBefore(line, $('.edit-row, .confirm-row', item));
+    }
+    line.textContent = words;
+  }
+
   function noteItem(note, q) {
     const item = $('template[data-template="note"]').content.firstElementChild.cloneNode(true);
     item.dataset.id = note.id;
     item.classList.toggle('pinned', note.pinned);
+    item.classList.toggle('arrived', live.arrived.has(note.id));
     $('[data-text]', item).replaceChildren(...highlighted(note.text, q));
     $('[data-author]', item).replaceChildren(...highlighted(note.author || 'No name', q));
     const time = $('[data-time]', item);
@@ -439,7 +559,9 @@
     edited.hidden = note.updated === note.created || note.updated.slice(0, 19) === note.created.slice(0, 19);
     edited.title = `Edited ${new Date(note.updated).toLocaleString()}`;
     $('[data-pin-label]', item).textContent = note.pinned ? 'Unpin' : 'Pin';
-    for (const b of $$('button.icon', item)) b.setAttribute('aria-label', `${b.textContent.trim()} note`);
+    const pinBusy = $('[data-pin-busy]', item);
+    if (pinBusy) pinBusy.textContent = note.pinned ? 'Unpinning…' : 'Pinning…';
+    for (const b of $$('button.icon', item)) b.setAttribute('aria-label', `${($('.idle', b) ?? b).textContent.trim()} note`);
     return item;
   }
 
@@ -449,33 +571,40 @@
   async function addNote(form) {
     const text = form.text.value.trim();
     const author = form.author.value.trim();
+    const button = $('button[type="submit"]', form);
+    if (button.disabled) return;
     if (!text) return form.text.focus();
     if ([...text].length > MAX_TEXT) return banner(`A note can be at most ${MAX_TEXT} characters.`);
     try { localStorage.setItem(NAME_KEY, author); } catch { /* storage off */ }
-    const button = $('button[type="submit"]', form);
-    button.disabled = true;
+    live.writes += 1;
     try {
-      const { note } = await api('POST', '/api/notes', { text, author });
-      state.notes = [note, ...state.notes];
-      form.text.value = '';
-      updateCount();
-      banner('');
-      render();
+      await pending(button, async () => {
+        const { note } = await api('POST', '/api/notes', { text, author });
+        state.notes = [note, ...state.notes];
+        form.text.value = '';
+        updateCount();
+        banner('');
+        render();
+      });
     } catch (err) {
       banner(err.message);
     } finally {
-      button.disabled = false;
       form.text.focus();
     }
   }
 
-  async function togglePin(id) {
+  async function togglePin(item) {
+    const id = item.dataset.id;
     const note = noteOf(id);
-    if (!note) return;
+    const button = $('[data-act="pin"]', item);
+    if (!note || button.disabled) return;
+    live.writes += 1;
     try {
-      const { note: saved } = await api('PATCH', `/api/notes/${id}`, { pinned: !note.pinned });
-      replaceNote(saved);
-      render();
+      await pending(button, async () => {
+        const { note: saved } = await api('PATCH', `/api/notes/${id}`, { pinned: !note.pinned });
+        replaceNote(saved);
+        render();
+      });
     } catch (err) {
       gone(err, id);
     }
@@ -486,7 +615,7 @@
     if (!note) return;
     const area = el('textarea', { 'data-edit-text': '', 'aria-label': 'Note text', maxlength: String(MAX_TEXT) });
     area.value = note.text;
-    const save = el('button', { type: 'button', class: 'primary', 'data-act': 'save' }, 'Save');
+    const save = busyButton({ class: 'primary', 'data-act': 'save' }, 'Save', 'Saving…');
     const cancel = el('button', { type: 'button', class: 'ghost', 'data-act': 'cancel' }, 'Cancel');
     $('[data-text]', item).replaceWith(area);
     $('.note-foot', item).replaceWith(el('div', { class: 'edit-row' }, save, cancel));
@@ -495,22 +624,29 @@
   }
 
   async function saveEdit(item) {
+    const id = item.dataset.id;
     const area = $('[data-edit-text]', item);
+    const save = $('[data-act="save"]', item);
+    if (save?.disabled) return;
     const text = area.value.trim();
     if (!text) return area.focus();
-    const note = noteOf(item.dataset.id);
-    if (note && text === note.text) return render();
+    const note = noteOf(id);
+    if (note && text === note.text && !held.has(id)) return render({ close: id });
+    live.writes += 1;
     try {
-      const { note: saved } = await api('PATCH', `/api/notes/${item.dataset.id}`, { text });
-      replaceNote(saved);
-      render();
+      await pending(save, async () => {
+        const { note: saved } = await api('PATCH', `/api/notes/${id}`, { text });
+        held.delete(id);
+        replaceNote(saved);
+        render({ close: id });
+      });
     } catch (err) {
-      gone(err, item.dataset.id) || banner(err.message);
+      gone(err, id) || banner(err.message);
     }
   }
 
   function confirmDelete(item) {
-    const yes = el('button', { type: 'button', class: 'danger', 'data-act': 'confirm-delete' }, 'Delete');
+    const yes = busyButton({ class: 'danger', 'data-act': 'confirm-delete' }, 'Delete', 'Deleting…');
     const no = el('button', { type: 'button', class: 'ghost', 'data-act': 'cancel' }, 'Cancel');
     $('.note-foot', item).replaceWith(el('div', { class: 'confirm-row' }, el('p', {}, 'Delete this note for everyone?'), yes, no));
     no.focus();
@@ -518,11 +654,17 @@
 
   async function deleteNote(item) {
     const id = item.dataset.id;
+    const yes = $('[data-act="confirm-delete"]', item);
+    if (yes?.disabled) return;
     item.classList.add('leaving');
+    live.writes += 1;
     try {
-      await api('DELETE', `/api/notes/${id}`);
-      state.notes = state.notes.filter((n) => n.id !== id);
-      render();
+      await pending(yes, async () => {
+        await api('DELETE', `/api/notes/${id}`);
+        held.delete(id);
+        state.notes = state.notes.filter((n) => n.id !== id);
+        render({ close: id });
+      });
     } catch (err) {
       item.classList.remove('leaving');
       gone(err, id) || banner(err.message);
@@ -535,8 +677,9 @@
       banner(err.message);
       return false;
     }
+    held.delete(id);
     state.notes = state.notes.filter((n) => n.id !== id);
-    render();
+    render({ close: id });
     banner('That note was deleted by someone else.');
     return true;
   }
@@ -561,7 +704,7 @@
     const parts = $('[data-where-parts]');
     const row = (label, value, small, link) => [
       el('dt', {}, label),
-      el('dd', {}, el('span', { class: 'mono' }, value || '—'), small ? el('small', {}, small) : null,
+      el('dd', {}, el('span', { class: 'mono' }, value || 'Unknown'), small ? el('small', {}, small) : null,
         link ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, 'Open in AWS', el('span', { class: 'visually-hidden' }, ` (${label})`)) : null),
     ];
     if (w.local) {
@@ -616,30 +759,26 @@
   // The server sends the notes in pages; the file is every page joined, saved once the last one is in.
   async function exportNotes() {
     const button = $('[data-export]');
-    button.disabled = true;
+    if (button.disabled) return;
     try {
-      const parts = [];
-      let count = 0;
-      let after = '';
-      do {
-        const page = await api('GET', `/api/export${after ? `?after=${after}` : ''}`, null, { tries: 6 });
-        parts.push(page.markdown);
-        count += page.count;
-        after = page.next ?? '';
-        if (after) button.textContent = `Exporting… ${count.toLocaleString('en-US')}`;
-      } while (after);
-      const url = URL.createObjectURL(new Blob(parts, { type: 'text/markdown' }));
-      const day = new Date().toISOString().slice(0, 10);
-      const a = el('a', { href: url, download: `shared-notes-${day}.md` });
-      document.body.append(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await pending(button, async () => {
+        const parts = [];
+        let after = '';
+        do {
+          const page = await api('GET', `/api/export${after ? `?after=${after}` : ''}`, null, { tries: 6 });
+          parts.push(page.markdown);
+          after = page.next ?? '';
+        } while (after);
+        const url = URL.createObjectURL(new Blob(parts, { type: 'text/markdown' }));
+        const day = new Date().toISOString().slice(0, 10);
+        const a = el('a', { href: url, download: `shared-notes-${day}.md` });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
     } catch (err) {
       banner(err.message);
-    } finally {
-      button.disabled = false;
-      button.textContent = 'Export';
     }
   }
 
@@ -655,7 +794,7 @@
         clocks.again = Date.parse(retryAt) || 0;
         clocks.emailWait = 0;
         showCode(to || email, hours);
-      });
+      }, [from, 'Still sending…']);
     } catch (err) {
       codeRefused(err, from);
     } finally {
@@ -676,7 +815,7 @@
         clocks.again = 0;
         state.session = session;
         await showNotes();
-      });
+      }, ['code', 'Still signing in…']);
     } catch (err) {
       if (err.data?.reason === 'expired') showError('code', err.message, ['Send a new code', () => sendCode(state.step?.email ?? '', { from: 'code' })]);
       else codeRefused(err, 'code');
@@ -724,7 +863,7 @@
       if (area.form?.dataset.form === 'compose') addNote(area.form);
       else if (area.matches('[data-edit-text]')) saveEdit(area.closest('.note'));
     } else if (area?.matches('[data-edit-text]') && e.key === 'Escape') {
-      render();
+      render({ close: area.closest('.note').dataset.id });
     } else if (e.key === '/' && !e.target.closest('input, textarea') && state.session?.features.search) {
       e.preventDefault();
       $('[data-search]').focus();
@@ -741,12 +880,12 @@
     if (!button) return;
     const item = button.closest('.note');
     const act = button.dataset.act;
-    if (act === 'pin') togglePin(item.dataset.id);
+    if (act === 'pin') togglePin(item);
     if (act === 'edit') startEdit(item);
     if (act === 'save') saveEdit(item);
     if (act === 'delete') confirmDelete(item);
     if (act === 'confirm-delete') deleteNote(item);
-    if (act === 'cancel') render();
+    if (act === 'cancel') render({ close: item.dataset.id });
   });
 
   $('[data-export]').addEventListener('click', exportNotes);
@@ -755,17 +894,19 @@
     const refresh = state.tokens?.refresh;
     forget();
     state.notes = [];
+    live.version = null;
+    held.clear();
     showSignIn();
     if (refresh) try { await api('POST', '/api/sign-out', { refresh }); } catch { /* signed out here either way */ }
   });
 
-  // Other people's notes arrive every 30 seconds while the page is open, and at once when it comes back into view.
+  // Other people's notes arrive within CHECK_MS while the tab is in view, and at once when it comes back into view.
   setInterval(() => {
-    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();
-  }, REFRESH_MS);
-  document.addEventListener('visibilitychange', () => {
-    if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });
-  });
+    if (live.skip > 0) live.skip -= 1;
+    else check();
+  }, CHECK_MS);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
 
   // ---- Start --------------------------------------------------------------------------------------------------------
 

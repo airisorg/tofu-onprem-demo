@@ -637,8 +637,71 @@ test('the list comes in pages of 50, newest first, each read at half the cost; `
   const rest = (await t.call('GET', `/api/notes?after=${first.next}`)).data;
   assert.deepEqual(rest.notes.map((n) => n.text), ['Note 0']);
   assert.equal(rest.next, null);
-  assert.deepEqual(reads, [{ limit: 50, after: null, consistent: false }, { limit: 50, after: first.next, consistent: false }]);
+  // The first page is read consistently, so it is never older than the version it carries; later pages at half the cost.
+  assert.deepEqual(reads, [{ limit: 50, after: null, consistent: true }, { limit: 50, after: first.next, consistent: false }]);
   assert.equal((await t.call('GET', '/api/notes?after=../x')).statusCode, 400);
+});
+
+test('the first page carries the notes\' version; while it is unchanged, asking with it answers 304 with no body, after one small read', async () => {
+  const reads = [];
+  const base = memoryStore();
+  const store = {
+    ...base,
+    list: (limit, opts) => { reads.push('list'); return base.list(limit, opts); },
+    version: () => { reads.push('version'); return base.version(); },
+  };
+  const t = setup({ store });
+  await t.signIn();
+  const empty = await t.call('GET', '/api/notes');
+  assert.equal(empty.data.version, '0');
+  assert.equal(empty.headers.ETag, '"0"');
+
+  await t.call('POST', '/api/notes', { body: { text: 'First' } });
+  const first = await t.call('GET', '/api/notes');
+  assert.equal(first.data.version, '1');
+  assert.equal(first.headers.ETag, '"1"');
+  assert.equal(first.headers['Cache-Control'], 'no-store');
+
+  reads.length = 0;
+  for (const tag of ['"1"', 'W/"1"', '"0", "1"']) {
+    const same = await t.call('GET', '/api/notes', { headers: { 'if-none-match': tag } });
+    assert.equal(same.statusCode, 304, tag);
+    assert.equal(same.body, '', 'no body');
+    assert.equal(same.headers.ETag, '"1"');
+  }
+  assert.deepEqual(reads, ['version', 'version', 'version'], 'one read of the version each, and no notes');
+
+  // Each add, change and delete moves the version on, and then the notes come back with the new one.
+  const id = first.data.notes[0].id;
+  const changes = [
+    ['POST', '/api/notes', { text: 'Second' }],
+    ['PATCH', `/api/notes/${id}`, { text: 'First, edited' }],
+    ['PATCH', `/api/notes/${id}`, { pinned: true }],
+    ['DELETE', `/api/notes/${id}`, undefined],
+  ];
+  let version = '1';
+  for (const [method, path, body] of changes) {
+    await t.call(method, path, { body });
+    const out = await t.call('GET', '/api/notes', { headers: { 'if-none-match': `"${version}"` } });
+    assert.equal(out.statusCode, 200, `${method} ${path}`);
+    assert.equal(Number(out.data.version), Number(version) + 1);
+    version = out.data.version;
+  }
+
+  // What changes nothing moves nothing: a refused note, a note already gone.
+  await t.call('POST', '/api/notes', { body: { text: '' } });
+  await t.call('DELETE', `/api/notes/${id}`);
+  assert.equal((await t.call('GET', '/api/notes', { headers: { 'if-none-match': `"${version}"` } })).statusCode, 304);
+  // A later page carries no version and is never answered 304.
+  const later = await t.call('GET', `/api/notes?after=${id}`, { headers: { 'if-none-match': `"${version}"` } });
+  assert.equal(later.statusCode, 200);
+  assert.equal(later.data.version, undefined);
+  assert.equal(later.headers.ETag, undefined);
+  // Without a sign-in, no version is read and none is told.
+  reads.length = 0;
+  const outside = await t.call('GET', '/api/notes', { token: null, headers: { 'if-none-match': `"${version}"` } });
+  assert.equal(outside.statusCode, 401);
+  assert.deepEqual(reads, []);
 });
 
 test('a page of the longest notes stays well under what Lambda can send back (6 MB)', async () => {

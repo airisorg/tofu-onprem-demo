@@ -23,10 +23,13 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
       this.value = '';
       this.listeners = {};
       this._text = '';
+      const classes = () => (this.attrs.class ?? '').split(/\s+/).filter(Boolean);
+      const setClasses = (list) => { this.attrs.class = list.join(' '); };
       this.classList = {
-        toggle: () => {},
-        add: () => {},
-        remove: () => {},
+        contains: (c) => classes().includes(c),
+        add: (c) => { if (!classes().includes(c)) setClasses([...classes(), c]); },
+        remove: (c) => { if (classes().includes(c)) setClasses(classes().filter((x) => x !== c)); },
+        toggle: (c, force = !classes().includes(c)) => { if (force) this.classList.add(c); else this.classList.remove(c); return force; },
       };
       this.dataset = new Proxy({}, {
         get: (_, k) => this.attrs[`data-${String(k).replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`],
@@ -53,12 +56,31 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
       const i = p.children.indexOf(this);
       if (i !== -1) { node.parentElement = p; p.children[i] = node; }
     }
+    get firstElementChild() { return this.children.find((c) => c instanceof FakeEl) ?? null; }
+    get nextElementSibling() {
+      const siblings = this.parentElement?.children ?? [];
+      return siblings.slice(siblings.indexOf(this) + 1).find((c) => c instanceof FakeEl) ?? null;
+    }
+    insertBefore(node, ref) {
+      node.remove?.();
+      node.parentElement = this;
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i === -1) this.children.push(node);
+      else this.children.splice(i, 0, node);
+      return node;
+    }
     addEventListener(ev, fn) { (this.listeners[ev] ??= []).push(fn); }
     focus() {}
     setSelectionRange() {}
     select() {}
     click() { this.clicked = true; }
-    remove() {}
+    remove() {
+      const p = this.parentElement;
+      if (!p) return;
+      const i = p.children.indexOf(this);
+      if (i !== -1) p.children.splice(i, 1);
+      this.parentElement = null;
+    }
     matches(sel) {
       return sel.split(',').map((s) => s.trim()).some((full) => {
         const parts = full.split(/\s+/);
@@ -136,7 +158,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
   const tplWrap = new FakeEl('template', { 'data-template': 'note' });
   tplWrap.content = { firstElementChild: noteTpl };
   const composeForm = new FakeEl('form', { 'data-form': 'compose' });
-  composeForm.append(new FakeEl('textarea', { name: 'text' }), new FakeEl('input', { name: 'author' }));
+  composeForm.append(new FakeEl('textarea', { name: 'text' }), new FakeEl('input', { name: 'author' }), new FakeEl('button', { type: 'submit' }));
   root.append(
     new FakeEl('div', { 'data-view': 'loading' }),
     new FakeEl('div', { 'data-view': 'signin' }),
@@ -167,6 +189,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     new FakeEl('div', { 'data-empty': '' }),
     new FakeEl('p', { 'data-more': '' }),
     new FakeEl('p', { 'data-found': '' }),
+    new FakeEl('span', { 'data-count': '' }),
     new FakeEl('ol', { 'data-trace': '' }),
     new FakeEl('dl', { 'data-where': '' }),
     new FakeEl('p', { 'data-where-lead': '' }),
@@ -245,6 +268,9 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     storage,
     location,
     history,
+    document,
+    // A document or window event, as the browser sends it: visibilitychange, focus.
+    fire: async (ev) => { for (const fn of [...(docListeners[ev] ?? []), ...(winListeners[ev] ?? [])]) await fn({}); },
     click: async (target) => {
       for (const fn of docListeners.click ?? []) await fn({ target, preventDefault: () => {} });
     },
@@ -310,7 +336,7 @@ test('Export asks for every page in turn and saves them joined as one file', asy
   assert.equal(env.saved.length, 1, 'one file, saved once the last page is in');
   assert.equal(await env.saved[0].text(), '# Example team: shared notes\n\nA\n\nB\n\nC\n');
   assert.equal(env.saved[0].type, 'text/markdown');
-  assert.deepEqual([button.disabled, button.textContent], [false, 'Export'], 'the button is back as it was');
+  assert.deepEqual([button.disabled, button.getAttribute('aria-busy')], [false, 'false'], 'the button is back as it was');
 });
 
 test('a busy answer is tried again, but one that asks for a long wait is shown at once', async () => {
@@ -376,31 +402,235 @@ test('a team with fewer notes than a page reads one page and says nothing of mor
   assert.equal(env.root.querySelector('[data-more]').hidden, true);
 });
 
-test('the refresh every 30 seconds reads only the newest page, and keeps the older notes it has', async () => {
-  let all = Array.from({ length: 120 }, (_, i) => noteN(120 - i));
-  let refresh = null;
-  const asked = [];
+/**
+ * The notes as the server keeps them, with their version: a list answers 304 with no body while If-None-Match names
+ * the version it has, and otherwise the notes with the version, as app/server.js does.
+ */
+function liveNotes(notes) {
+  const s = { notes, version: 1, asked: [] };
+  s.onFetch = (m, p, b, init) => {
+    if (p.startsWith('/api/notes') && !p.startsWith('/api/notes/')) s.asked.push(init?.headers?.['If-None-Match'] ?? null);
+  };
+  s.respond = (path, init) => {
+    if (path !== '/api/notes') return undefined;
+    const tag = init?.headers?.['If-None-Match'];
+    if (s.busy && tag) return { ok: false, status: 429, headers: { get: () => '' }, json: async () => ({ error: 'The notes are busy. Try again in a moment.' }) };
+    if (tag === `"${s.version}"`) return { ok: false, status: 304, headers: { get: (h) => (h === 'ETag' ? tag : '') }, json: async () => { throw new SyntaxError('no body'); } };
+    return undefined;
+  };
+  s.answer = (path) => (path === '/api/notes' ? { notes: s.notes, next: null, version: String(s.version) } : undefined);
+  return s;
+}
+
+/** A page signed in to `server`, with its every-3-seconds check in the test's hands. */
+async function livePage(server) {
+  let poll = null;
   const env = domEnv({
-    notes: [],
-    answer: (path) => pagesOf(all)(path),
-    onFetch: (m, p) => p.startsWith('/api/notes') && asked.push(p),
-    timers: { setInterval: (fn, ms) => { if (ms === 30_000) refresh = fn; return 1; } },
+    notes: server.notes,
+    onFetch: server.onFetch,
+    respond: server.respond,
+    answer: server.answer,
+    timers: { setInterval: (fn, ms) => { if (ms === 3000) poll = fn; return 1; } },
   });
   await settle();
-  assert.equal(asked.length, 3);
-  assert.equal(env.root.querySelectorAll('li.note').length, 120);
-  // Someone adds a note and deletes one of the newest; an older one changes, which the refresh does not see.
-  all = [noteN(121), ...all.filter((n) => n.text !== 'Note 119')];
-  const old = all[100].text;
-  all[100] = { ...all[100], text: 'Changed long ago' };
-  asked.length = 0;
-  refresh();
+  return { env, poll: async () => { poll(); await settle(); } };
+}
+
+const textOf = (li) => li.querySelector('[data-text]').children.map((c) => c.textContent).join('');
+const at = (n, text = `Note ${n}`) => ({ ...noteN(n), text });
+
+test('while the tab is in view, the page asks every 3 seconds whether a note changed, and an unchanged answer redraws nothing', async () => {
+  const server = liveNotes([at(2), at(1)]);
+  const { env, poll } = await livePage(server);
+  assert.deepEqual(server.asked, [null], 'the first list asks for the notes themselves');
+  const before = env.root.querySelectorAll('li.note');
+  assert.equal(before.length, 2);
+  const lines = env.root.querySelector('[data-trace]').children.length;
+
+  await poll();
+  await poll();
+  assert.deepEqual(server.asked, [null, '"1"', '"1"'], 'each check names the version the page shows');
+  const after = env.root.querySelectorAll('li.note');
+  assert.ok(after.length === 2 && after.every((li, i) => li === before[i]), 'the same elements: nothing redrawn');
+  const top = env.root.querySelector('[data-trace]').children[0];
+  const words = (e) => e.children.map((c) => c.textContent).join('');
+  assert.equal(words(top.children[0]), 'Check for changes');
+  assert.match(words(top.children[2]), /^304 · no change, 2 times/, 'checks in a row share one line');
+  assert.equal(env.root.querySelector('[data-trace]').children.length, lines + 1, 'two checks, one line: the others stay');
+
+  // Someone else adds a note and edits another: the next check shows both, marked for a moment, then names the new version.
+  server.notes = [at(3, 'From a teammate'), at(2, 'Changed by a teammate'), at(1)];
+  server.version = 2;
+  await poll();
+  const items = env.root.querySelectorAll('li.note');
+  assert.deepEqual(items.map(textOf), ['From a teammate', 'Changed by a teammate', 'Note 1']);
+  assert.deepEqual(items.map((li) => li.classList.contains('arrived')), [true, true, false]);
+  await poll();
+  assert.deepEqual(server.asked.slice(-2), ['"1"', '"2"']);
+});
+
+test('a hidden tab asks nothing; coming back into view or into focus asks at once', async () => {
+  const server = liveNotes([at(1)]);
+  const { env, poll } = await livePage(server);
+  env.document.visibilityState = 'hidden';
+  await poll();
+  await poll();
+  await env.fire('visibilitychange');
   await settle();
-  assert.deepEqual(asked, ['/api/notes'], 'one page, the newest');
-  const texts = env.root.querySelectorAll('li.note').map((li) => li.querySelector('[data-text]').children.map((c) => c.textContent).join(''));
-  assert.equal(texts.length, 120);
-  assert.ok(texts.includes('Note 121') && !texts.includes('Note 119'), 'the new note is in and the deleted one gone');
-  assert.ok(texts.includes(old) && !texts.includes('Changed long ago'), 'older notes stay as they were');
+  assert.deepEqual(server.asked, [null], 'nothing while hidden');
+  env.document.visibilityState = 'visible';
+  await env.fire('visibilitychange');
+  await settle();
+  assert.deepEqual(server.asked, [null, '"1"'], 'at once when it comes back into view');
+  await env.fire('focus');
+  await settle();
+  assert.deepEqual(server.asked, [null, '"1"', '"1"'], 'and when the window comes back into focus');
+});
+
+test('a busy check is not tried again: the page skips more asks after each, at most 30 seconds apart, until one goes through', async () => {
+  const server = liveNotes([at(1)]);
+  const { poll } = await livePage(server);
+  server.busy = true;
+  const asks = [];
+  for (let i = 0; i < 60; i += 1) {
+    const n = server.asked.length;
+    await poll();
+    if (server.asked.length > n) asks.push(i);
+    assert.ok(server.asked.length - n <= 1, 'one request a check: a busy answer is not tried again at once');
+  }
+  const gaps = asks.slice(1).map((a, i) => a - asks[i]);
+  assert.deepEqual(gaps.slice(0, 6), [2, 3, 5, 9, 10, 10], 'twice as long after each busy answer, up to 10 checks (30 seconds)');
+  assert.ok(gaps.every((g) => g <= 10));
+  server.busy = false;
+  for (let i = 0; i < 10; i += 1) await poll();
+  const n = server.asked.length;
+  await poll();
+  await poll();
+  assert.equal(server.asked.length, n + 2, 'once a check goes through, every 3 seconds again');
+});
+
+test('a note open for editing keeps what the person typed when someone else changes it, and says so in one quiet line', async () => {
+  const server = liveNotes([at(2), at(1, 'First text')]);
+  const { env, poll } = await livePage(server);
+  const item = env.root.querySelectorAll('li.note')[1];
+  await env.click(item.querySelector('button[data-act="edit"]'));
+  const area = item.querySelector('textarea[data-edit-text]');
+  area.value = 'My own words';
+
+  server.notes = [at(4, 'New from a teammate'), at(2), { ...at(1, 'Their words'), updated: '2026-11-28T12:05:00.000Z' }];
+  server.version = 2;
+  await poll();
+  const items = env.root.querySelectorAll('li.note');
+  assert.deepEqual(items.map((li) => li.querySelector('[data-text]') && textOf(li)), ['New from a teammate', 'Note 2', null]);
+  assert.equal(items[2], item, 'the open note is the same element, never redrawn');
+  assert.equal(item.querySelector('textarea[data-edit-text]'), area);
+  assert.equal(area.value, 'My own words', 'what the person typed stays');
+  assert.equal(item.querySelector('[data-held]').textContent, 'Edited by someone else. Save keeps yours.');
+  assert.equal(item.querySelectorAll('[data-held]').length, 1);
+
+  // Another check with no change keeps it all as it is; Cancel then shows the newer note.
+  await poll();
+  assert.equal(area.value, 'My own words');
+  await env.click(item.querySelector('button[data-act="cancel"]'));
+  const shown = env.root.querySelectorAll('li.note');
+  assert.equal(textOf(shown[2]), 'Their words');
+  assert.equal(shown[2].querySelector('[data-held]'), null);
+});
+
+test('a note open for deleting that someone else deleted stays until closed, and says so', async () => {
+  const server = liveNotes([at(2), at(1)]);
+  const { env, poll } = await livePage(server);
+  const item = env.root.querySelectorAll('li.note')[1];
+  await env.click(item.querySelector('button[data-act="delete"]'));
+  server.notes = [at(2)];
+  server.version = 2;
+  await poll();
+  assert.equal(env.root.querySelectorAll('li.note')[1], item);
+  assert.equal(item.querySelector('[data-held]').textContent, 'Deleted by someone else.');
+  await env.click(item.querySelector('button[data-act="cancel"]'));
+  assert.deepEqual(env.root.querySelectorAll('li.note').map(textOf), ['Note 2']);
+});
+
+test('a list read while this person changed a note is not shown: the next check reads again', async () => {
+  const server = liveNotes([at(1)]);
+  let release = null;
+  let poll = null;
+  const env = domEnv({
+    notes: server.notes,
+    onFetch: server.onFetch,
+    answer: server.answer,
+    respond: (path, init) => {
+      if (path === '/api/notes' && init?.headers?.['If-None-Match'] && release === undefined) {
+        // This check's answer comes back only after the person's own note is added.
+        return new Promise((r) => { release = () => r({ ok: true, status: 200, headers: { get: () => '' }, json: async () => ({ notes: [at(1)], next: null, version: '1' }) }); });
+      }
+      if (path === '/api/notes' && init?.method === 'POST') return { ok: true, status: 201, headers: { get: () => '' }, json: async () => ({ note: at(5, 'Mine') }) };
+      return server.respond(path, init);
+    },
+    timers: { setInterval: (fn, ms) => { if (ms === 3000) poll = fn; return 1; } },
+  });
+  await settle();
+  server.version = 2;
+  release = undefined;
+  poll();
+  await settle();
+  const form = env.root.querySelector('[data-form="compose"]');
+  form.text = form.querySelector('textarea');
+  form.author = form.querySelector('input');
+  form.text.value = 'Mine';
+  await form.listeners.submit[0]({ target: form, preventDefault: () => {} });
+  await settle();
+  assert.deepEqual(env.root.querySelectorAll('li.note').map(textOf), ['Mine', 'Note 1']);
+  release();
+  await settle();
+  assert.deepEqual(env.root.querySelectorAll('li.note').map(textOf), ['Mine', 'Note 1'], 'the older list does not take the new note away');
+});
+
+test('every button says what it is doing at once, beside a spinner, in the same place as its words', () => {
+  const page = readFileSync(new URL('./page/index.html', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('./page/notes.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./page/notes.css', import.meta.url), 'utf8');
+  for (const [idle, busy] of [['Email me a code', 'Sending…'], ['Sign in', 'Signing in…'], ['Send a new code', 'Sending…'], ['Add note', 'Adding…'], ['Export', 'Exporting…']]) {
+    assert.ok(page.includes(`<span class="idle">${idle}</span><span class="busy"><span class="spin"></span>${busy}</span>`), idle);
+  }
+  assert.match(page, /data-pin-label>Pin<\/span><\/span><span class="busy"><span class="spin"><\/span><span class="words" data-pin-busy>Pinning…/);
+  for (const [idle, busy] of [['Save', 'Saving…'], ['Delete', 'Deleting…']]) assert.ok(script.includes(`'${idle}', '${busy}')`), idle);
+  // Both sets of words share one grid cell, the other hidden, so the button keeps its width.
+  assert.match(css, /button > \.idle, button > \.busy \{ grid-area: 1 \/ 1;/);
+  assert.match(css, /button > \.busy, button\[aria-busy="true"\] > \.idle \{ visibility: hidden; \}/);
+  for (const text of [page.slice(page.indexOf('<body')), script.replace(/\/\/.*$/gm, '')]) assert.ok(!/[—–]/.test(text), 'no dashes');
+});
+
+test('a slow code request says "Still sending…" after 3 seconds, in a quiet line, and clears it when done', async () => {
+  let releasePost;
+  const later = [];
+  const env = domEnv({
+    notes: [],
+    stored: {},
+    timers: { setTimeout: (fn, ms) => { if (ms === 3000) later.push(fn); return 1; } },
+    respond: (path, init) => {
+      if (path === '/api/sign-in' && init?.method === 'POST') return new Promise((r) => { releasePost = () => r(answer(200, { challenge: 'sample-challenge', to: 's***@example.com', retryAt: null, hours: 1 })); });
+      return undefined;
+    },
+  });
+  await settle();
+  const form = env.root.querySelector('[data-form="signin"]');
+  form.email = form.querySelector('input[name="email"]');
+  form.email.value = 'sample.colleague@example.com';
+  const button = form.querySelector('button');
+  const line = env.root.querySelector('[data-error="signin"]');
+  form.listeners.submit[0]({ target: form, preventDefault: () => {} });
+  assert.equal(button.getAttribute('aria-busy'), 'true', 'Sending… at once');
+  assert.equal(line.textContent, '');
+  assert.equal(later.length, 1, 'one wait of 3 seconds');
+  later[0]();
+  assert.equal(line.textContent, 'Still sending…');
+  assert.equal(line.hidden, false);
+  releasePost();
+  await settle();
+  assert.equal(button.getAttribute('aria-busy'), 'false');
+  assert.equal(line.textContent, '');
+  assert.equal(env.root.querySelector('[data-form="code"]').hidden, false);
 });
 
 test("a busy answer without the app's words is tried again, then says the notes are busy", async () => {

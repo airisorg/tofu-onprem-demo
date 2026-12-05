@@ -229,13 +229,21 @@ function createApp({
     }],
     ['GET', /^\/api\/session$/, 'session', () => json(200, session()), { auth: true }],
 
-    // The notes come in pages, newest first, the page asking for the next with `after`, as export does. Each is read at
-    // half the cost (eventually consistent): the page shows a note it adds or changes from that request's own answer,
-    // so it never waits for a read to catch up.
+    // The notes come in pages, newest first, the page asking for the next with `after`, as export does. The first page
+    // carries the notes' version, also as its ETag. The page asks again every few seconds with that version in
+    // If-None-Match, and while nothing has changed the answer is 304 with no body, for one read of one small item.
+    // The version is read before the notes and the notes then read consistently, so they are at least as new as the
+    // version they go out with: an answer can never pair a new version with old notes, which would hide that change.
+    // Later pages are read at half the cost (eventually consistent): the page shows a note it adds or changes from that
+    // request's own answer, so it never waits for a read to catch up.
     ['GET', /^\/api\/notes$/, 'list', async (r) => {
       const after = afterOf(r);
-      const { notes, more } = await timed(r.trace, 'dynamodb', () => store.list(PAGE_SIZE, { after, consistent: false }));
-      return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });
+      const version = after === null ? String(await timed(r.trace, 'dynamodb', () => store.version())) : null;
+      const etag = version === null ? null : `"${version}"`;
+      if (etag && ifNoneMatch(r.event).includes(etag)) return { status: 304, headers: { ETag: etag } };
+      const { notes, more } = await timed(r.trace, 'dynamodb', () => store.list(PAGE_SIZE, { after, consistent: after === null }));
+      const out = json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null, ...(version === null ? {} : { version }) });
+      return etag ? { ...out, headers: { ...out.headers, ETag: etag } } : out;
     }, { auth: true }],
     ['POST', /^\/api\/notes$/, 'add', async (r) => {
       const input = fields(r.body, { text: 'string', author: 'string' });
@@ -423,6 +431,12 @@ const scrub = (text) => text.replace(/[^\s@'"]+@[^\s'"]+/g, '<address>').replace
 
 function json(status, value) {
   return { status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) };
+}
+
+/** The versions a request's If-None-Match names, each as its quoted tag ("12"); a weak tag (W/"12") counts as the same. */
+function ifNoneMatch(event) {
+  const value = String(event?.headers?.['if-none-match'] ?? '').slice(0, 200);
+  return value.split(',').map((t) => t.trim().replace(/^W\//, '')).filter(Boolean);
 }
 
 /** The `after` a list or export page starts past: a note id, or null for the first page. */
@@ -760,7 +774,8 @@ async function within(ms, call) {
 /**
  * The notes in one DynamoDB table. Every note sits under the same partition key, sorted by id (oldest first), so one
  * query reads them newest first. A team's notes fit easily: a partition holds 10 GB. One more item, under its own
- * partition key, counts the notes: each add and delete changes it in the same transaction as the note. Under a third
+ * partition key, counts the notes: each add and delete changes it in the same transaction as the note. It also keeps
+ * the notes' version, which every add, change and delete moves on by one. Under a third
  * key, one item for each address that asked for sign-in codes today counts them; it holds a hash of the address, not
  * the address.
  */
@@ -784,13 +799,15 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
   });
   const gone = (err) => err?.name === 'ConditionalCheckFailedException';
   const COUNT = { pk: { S: 'count' }, sk: { S: 'notes' } };
+  // The same item keeps the notes' version (v): one more for each add, change and delete, so the page can ask whether
+  // anything changed by reading this one small item (version).
   const count = (by, condition) => ({
     Update: {
       TableName: table,
       Key: COUNT,
-      UpdateExpression: 'ADD #n :by',
-      ExpressionAttributeNames: { '#n': 'n' },
-      ExpressionAttributeValues: { ':by': { N: String(by) }, ...condition?.values },
+      UpdateExpression: 'ADD #n :by, #v :one',
+      ExpressionAttributeNames: { '#n': 'n', '#v': 'v' },
+      ExpressionAttributeValues: { ':by': { N: String(by) }, ':one': { N: '1' }, ...condition?.values },
       ...(condition ? { ConditionExpression: condition.expression } : {}),
     },
   });
@@ -886,11 +903,35 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
           ExpressionAttributeValues: values,
           ReturnValues: 'ALL_NEW',
         }));
+        // The version moves after the note has changed, never before: a page that sees the new version then reads
+        // the changed note.
+        await c.send(new db.UpdateItemCommand({
+          TableName: table,
+          Key: COUNT,
+          UpdateExpression: 'ADD #v :one',
+          ExpressionAttributeNames: { '#v': 'v' },
+          ExpressionAttributeValues: { ':one': { N: '1' } },
+        }));
         return toNote(out.Attributes);
       } catch (err) {
         if (gone(err)) return null;
         throw err;
       }
+    },
+    // The notes' version: 0 before the first note. Eventually consistent, as one small item: half a read unit. A
+    // version read a moment late only means the page sees the change at its next ask.
+    async version() {
+      const { db, client: c } = client();
+      const out = await c.send(new db.QueryCommand({
+        TableName: table,
+        KeyConditionExpression: '#pk = :pk AND #sk = :sk',
+        ExpressionAttributeNames: { '#pk': 'pk', '#sk': 'sk', '#v': 'v' },
+        ExpressionAttributeValues: { ':pk': COUNT.pk, ':sk': COUNT.sk },
+        ProjectionExpression: '#v',
+        ConsistentRead: false,
+        Limit: 1,
+      }));
+      return Number(out.Items?.[0]?.v?.N ?? 0);
     },
     async remove(id) {
       const { db, client: c } = client();
