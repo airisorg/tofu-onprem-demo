@@ -4,8 +4,9 @@
 // lets nothing else run), and sends the access token with each request. The code itself is kept nowhere: not in
 // storage, not in the address, and not in the field once it has been used.
 //
-// While the tab is in view, the page asks every 3 seconds whether any note changed, naming the version it has; the
-// answer is an empty 304 until one has, so other people's notes and edits show within seconds at almost no cost.
+// While the tab is in view, the page asks whether any note changed, naming the version it has; the answer is an empty
+// 304 until one has, so other people's notes and edits show within seconds at almost no cost. It asks every 3 seconds
+// while the person is active, and less often once they have been away a while (see pace()).
 (() => {
   'use strict';
 
@@ -15,8 +16,13 @@
   const NAME_KEY = 'shared-notes:name';
   const SIGN_IN_KEY = 'shared-notes:sign-in'; // { access, refresh, expiresAt }: the tokens, never the code
   const RENEW_EARLY_MS = 60_000; // a token this close to expiring is renewed before it is sent
-  const CHECK_MS = 3000; // how often a page in view asks whether any note changed
+  const CHECK_MS = 3000; // how often a page in view asks whether any note changed, while the person is active
+  const QUIET_MS = 60_000; // after this long with no input, click, scrolling or focus, it asks every QUIET_CHECK_MS
+  const QUIET_CHECK_MS = 10_000;
+  const AWAY_MS = 300_000; // and after this long, every AWAY_CHECK_MS
+  const AWAY_CHECK_MS = 30_000;
   const CHECK_MOST_MS = 30_000; // the longest it waits between two asks, after busy answers
+  const PULSE_MS = 1000; // how often the page's clock ticks (tick()), which looks whether an ask is due
   const SLOW_MS = 3000; // a button still working after this long says so in a quiet line
   const MAX_TEXT = 4000;
   const MAX_SHOWN = 500; // notes the page holds; export has them all
@@ -24,9 +30,10 @@
 
   const state = { notes: [], more: false, session: null, tokens: null, step: null, query: '', busy: new Set(), trace: [] };
   // The live check: the notes' version this page shows (null until the first list), whether an ask is out, how many
-  // asks to skip after a busy answer and how many it skips now, this person's own changes so far (a list read while
-  // one was made may lack it, so it is not shown), and the notes that just arrived from others, marked for a moment.
-  const live = { version: null, checking: false, backoff: 0, skip: 0, writes: 0, arrived: new Set() };
+  // asks' worth of time to wait after a busy answer and until when, when it last asked, when the person last did
+  // something here, this person's own changes so far (a list read while one was made may lack it, so it is not shown),
+  // and the notes that just arrived from others, marked for a moment.
+  const live = { version: null, checking: false, backoff: 0, waitUntil: 0, askedAt: 0, activeAt: Date.now(), writes: 0, arrived: new Set() };
   // A note open for editing, or asking "Delete this note for everyone?", stays as the person opened it while others
   // change it: the newer copy waits here (null once someone deleted it) until they close it.
   const held = new Map();
@@ -263,8 +270,10 @@
     return d.toDateString() === new Date().toDateString() ? time : `${time} tomorrow`;
   }
 
-  // Every second, each clock that is running: the countdowns, and buttons that come back when theirs ends.
+  // Every second (PULSE_MS), each clock that is running: the check for changes, the countdowns, and buttons that come
+  // back when theirs ends.
   function tick() {
+    pulse();
     const now = Date.now();
     const note = $('[data-again-note]');
     const again = $('[data-again]');
@@ -405,6 +414,7 @@
   // The newest MAX_SHOWN notes, asked for a page at a time.
   async function loadNotes({ quiet = false } = {}) {
     const writes = live.writes;
+    live.askedAt = Date.now();
     try {
       await takeNotes(await api('GET', '/api/notes'), writes);
       banner('');
@@ -460,25 +470,57 @@
     live.arrived = new Set();
   }
 
-  // Every CHECK_MS while the tab is in view, at once when it comes back into view: has any note changed? While none
-  // has, the answer is an empty 304. Never while the tab is hidden. A busy answer (AWS's throttle) is not tried again:
-  // the next asks are skipped, more after each busy one, so a page waits at most CHECK_MOST_MS.
+  // At pace() while the tab is in view, at once when it comes back into view: has any note changed? While none has,
+  // the answer is an empty 304. Never while the tab is hidden. A busy answer (AWS's throttle) is not tried again: the
+  // next ask waits, longer after each busy one, so a page waits at most CHECK_MOST_MS. The person's own adds and edits
+  // never wait for this: they go at once, each with its own tries.
   async function check() {
     if (!state.session || live.checking || document.visibilityState !== 'visible') return;
     live.checking = true;
+    live.askedAt = Date.now();
     const writes = live.writes;
     try {
       const page = await api('GET', '/api/notes', null, { tries: 1, etag: live.version === null ? null : `"${live.version}"` });
       if (!page.unchanged) await takeNotes(page, writes);
       live.backoff = 0;
+      live.waitUntil = 0;
     } catch (err) {
       if ([0, 429, 503].includes(err.status)) {
         live.backoff = Math.min(live.backoff * 2 || 1, CHECK_MOST_MS / CHECK_MS - 1);
-        live.skip = live.backoff;
+        live.waitUntil = live.askedAt + CHECK_MS * (1 + live.backoff);
       }
     } finally {
       live.checking = false;
     }
+  }
+
+  // How long a page in view waits between two asks: CHECK_MS while the person is active (an input, a click, scrolling
+  // or focus in the last QUIET_MS), QUIET_CHECK_MS after a quiet minute, AWAY_CHECK_MS after AWAY_MS.
+  function pace(now = Date.now()) {
+    const quiet = now - live.activeAt;
+    return quiet < QUIET_MS ? CHECK_MS : quiet < AWAY_MS ? QUIET_CHECK_MS : AWAY_CHECK_MS;
+  }
+
+  // Each tick: an ask, if one is due at this pace and no busy answer asked to wait longer. A timer can fire a
+  // little early, so half a pulse early counts as due.
+  function pulse() {
+    const now = Date.now();
+    const soon = now + PULSE_MS / 2;
+    if (soon >= live.waitUntil && soon - live.askedAt >= pace(now)) check();
+  }
+
+  // The person did something here: back to CHECK_MS, with an ask at once if the page had slowed down.
+  function active() {
+    const now = Date.now();
+    const slowed = pace(now) > CHECK_MS;
+    live.activeAt = now;
+    if (slowed) check();
+  }
+
+  // The tab back in view, or the window back in focus: active, and an ask at once.
+  function wake() {
+    live.activeAt = Date.now();
+    check();
   }
 
   /** The notes open for editing or for "Delete this note for everyone?", by id. */
@@ -847,7 +889,7 @@
   });
   $('[data-restart]').addEventListener('click', () => showSignIn());
   $('[data-again]')?.addEventListener('click', () => { if (state.step?.email) sendCode(state.step.email, { from: 'code' }); });
-  setInterval(tick, 1000);
+  setInterval(tick, PULSE_MS);
 
   $('[data-form="compose"]').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -899,13 +941,11 @@
     if (refresh) try { await api('POST', '/api/sign-out', { refresh }); } catch { /* signed out here either way */ }
   });
 
-  // Other people's notes arrive within CHECK_MS while the tab is in view, and at once when it comes back into view.
-  setInterval(() => {
-    if (live.skip > 0) live.skip -= 1;
-    else check();
-  }, CHECK_MS);
-  document.addEventListener('visibilitychange', check);
-  window.addEventListener('focus', check);
+  // Other people's notes arrive within CHECK_MS while the person is active and the tab in view, within AWAY_CHECK_MS
+  // when they have been away, and at once when they come back or the tab comes back into view.
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('focus', wake);
+  for (const ev of ['pointerdown', 'keydown', 'input', 'wheel', 'scroll']) document.addEventListener(ev, active, { capture: true, passive: true });
 
   // ---- Start --------------------------------------------------------------------------------------------------------
 

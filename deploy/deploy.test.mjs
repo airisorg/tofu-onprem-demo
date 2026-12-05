@@ -248,12 +248,31 @@ test('the README\'s costs are the ones deploy/cost.mjs works out', async () => {
 });
 
 test('the cost of the checks for changes is counted at the page\'s own pace', async () => {
-  const { CHECK_SECONDS, typicalMonth } = await import('./cost.mjs');
+  const { AWAY_CHECK_SECONDS, CHECK_SECONDS, IN_VIEW, QUIET_CHECK_SECONDS, checkRate, checksPerDay, mostPerMonth, tabsThatFit, throttled, typicalMonth } = await import('./cost.mjs');
   const page = read('../app/page/notes.js');
-  assert.equal(Number(/const CHECK_MS = (\d+);/.exec(page)?.[1]), CHECK_SECONDS * 1000, 'the page checks as often as the estimate counts');
-  assert.ok(read('../README.md').includes(`every ${CHECK_SECONDS} seconds`));
-  assert.ok(read('../README.md').includes(`| A team of 20, each with the page in view 2 hours a workday (${(2 * 3600 / CHECK_SECONDS).toLocaleString('en-US')} checks for changes)`));
+  const ms = (name) => Number(new RegExp(`const ${name} = ([\\d_]+);`).exec(page)?.[1].replaceAll('_', ''));
+  assert.equal(ms('CHECK_MS'), CHECK_SECONDS * 1000, 'the page checks as often as the estimate counts while the person is active');
+  assert.equal(ms('QUIET_CHECK_MS'), QUIET_CHECK_SECONDS * 1000, 'and after a quiet minute');
+  assert.equal(ms('AWAY_CHECK_MS'), AWAY_CHECK_SECONDS * 1000, 'and after 5 quiet minutes');
+  assert.equal(ms('QUIET_MS'), 60_000);
+  assert.equal(ms('AWAY_MS'), 300_000);
+  const readme = read('../README.md');
+  for (const s of [CHECK_SECONDS, QUIET_CHECK_SECONDS, AWAY_CHECK_SECONDS]) assert.ok(readme.includes(`every ${s} seconds`), `the README says every ${s} seconds`);
+  const hours = IN_VIEW.active + IN_VIEW.quiet + IN_VIEW.away;
+  const n = (x) => x.toLocaleString('en-US');
+  assert.equal(checksPerDay(IN_VIEW), 1800);
+  assert.ok(readme.includes(`| A team of 20, each with the page in view ${hours} hours a workday (${n(checksPerDay(IN_VIEW))} checks for changes)`));
+  assert.ok(readme.includes(`${n(checksPerDay(IN_VIEW))} checks, where a fixed 3 seconds would send ${n(hours * 3600 / CHECK_SECONDS)}`));
+  // What fits in the throttle, as the README says it.
+  assert.ok(readme.includes(`fits ${tabsThatFit(DEFAULT_RATE, 'active')} active\ntabs, ${tabsThatFit(DEFAULT_RATE, 'quiet')} quiet ones or ${tabsThatFit(DEFAULT_RATE, 'away')} away ones`));
+  assert.deepEqual([tabsThatFit(DEFAULT_RATE, 'active'), tabsThatFit(MAX_RATE, 'active')], [4, 15]);
+  const mix = { active: 5, quiet: 5, away: 10 };
+  assert.equal(checkRate(mix).toFixed(2), '2.50');
+  assert.ok(readme.includes(`uses ${Number(checkRate(mix).toFixed(1))} requests a second, ${Math.round(100 * checkRate(mix) / DEFAULT_RATE)}% of the throttle`));
+  assert.ok(readme.includes(`need ${checkRate({ active: 20 }).toFixed(1)} a second`));
+  const usd = (x) => `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  assert.ok(readme.includes(`from ${usd(mostPerMonth(throttled(DEFAULT_RATE)).total)} to ${usd(mostPerMonth(throttled(MAX_RATE)).total)}`), 'the proposal names both ceilings');
   // A month's checks: 20 people, 21 workdays, each billed by API Gateway and Lambda.
   const api = typicalMonth().find((l) => l.part === 'api');
-  assert.equal(api.requests, 20 * 21 * (100 + 2 * 3600 / CHECK_SECONDS));
+  assert.equal(api.requests, 20 * 21 * (100 + checksPerDay(IN_VIEW)));
 });

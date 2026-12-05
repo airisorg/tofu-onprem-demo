@@ -18,8 +18,8 @@ You need Node.js 22 or newer. You don't need an AWS account or `npm install`, be
 Open the address it prints and sign in with any email: the sign-in code is printed in the terminal, where Cognito
 would email it. Your notes are kept in memory until you stop it.
 
-The page can write, edit, pin, search and delete notes. Other people's notes and edits show within 3 seconds, with
-no reload. **Export** saves every note as one Markdown file. The
+The page can write, edit, pin, search and delete notes. Other people's notes and edits show with no reload: within 3
+seconds while you use the page, within 30 when you have been away. **Export** saves every note as one Markdown file. The
 **Running in your AWS account** panel shows the account, Region and table the notes live in, and how long each
 request took.
 
@@ -122,7 +122,7 @@ Prices for US East (Ohio), read 2026-11-27; API Gateway's, $1.00 per million req
 
 | | A month |
 |---|---|
-| A team of 20, each with the page in view 2 hours a workday (2,400 checks for changes) and about 100 other requests | about $2.10 (half of it API Gateway) |
+| A team of 20, each with the page in view 4 hours a workday (1,800 checks for changes) and about 100 other requests | about $1.71 (half of it API Gateway) |
 | The most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, the table full at 5,000 notes, 20 people active and 45 more signed up every day | $586.06 |
 | The same with no throttle (`max_concurrent_requests = 0`), in a new AWS account (10 Lambda functions at once) | $526,563.12 |
 | The same with no throttle, once AWS lets the account run 1,000 at once | $583,681.08 |
@@ -137,16 +137,28 @@ With 0 there is no throttle: API Gateway takes, and bills, up to its own limit f
 second), which is why the two ceilings without it are so much higher. The table is also capped, at 25 reads and 5
 writes a second, and a team keeps at most 5,000 notes. Sign-in emails cost nothing.
 
-**Checks for changes.** While its tab is in view, the page asks every 3 seconds whether any note changed, and at once
-when the tab comes back into view; a hidden tab asks nothing. While nothing changed, the answer is 304 with no body,
-after one read of one small item: about $1.60 a million checks, $1 of it API Gateway's. The notes are read again
-only after someone changes one. These checks are most of a typical month's bill.
+**Checks for changes.** While its tab is in view, the page asks whether any note changed: every 3 seconds while the
+person is active (typing, a click, scrolling, or the window coming into focus in the last minute), every 10 seconds
+after a quiet minute, and every 30 seconds after 5 quiet minutes. Any of those, or the tab coming back into view, asks
+at once and goes back to every 3 seconds. A hidden tab asks nothing. While nothing changed, the answer is 304 with no
+body, after one read of one small item: about $1.60 a million checks, $1 of it API Gateway's. The notes are read again
+only after someone changes one. The typical month above counts a tab in view 4 hours a workday, 1 of them active, 1
+quiet and 2 away: 1,800 checks, where a fixed 3 seconds would send 4,800. These checks are most of a typical month's
+bill. Adds, edits, pins and deletes never wait for a check: they are sent at once.
 
-They also count against the throttle. Each tab in view asks a third of a request a second, so at the default 3 a
-second, 9 tabs in view would use all of it. When AWS answers busy, the page waits longer before its next check, up to
-30 seconds, and other requests try again after a moment, so changes show later rather than fail. A team that keeps
-more than about 4 tabs in view at once should raise `max_concurrent_requests` (up to 10, about 15 tabs at half of
-it). That raises the most a month can cost, as above; the checks do not, since the throttle bounds them.
+They also count against the throttle. An active tab asks a third of a request a second, a quiet one a tenth, and one
+whose person is away a thirtieth. With half of the default 3 a second kept for everything else, that fits 4 active
+tabs, 15 quiet ones or 45 away ones. A team of 20 with the page in view, mixed as in the typical day (5 active, 5
+quiet, 10 away), uses 2.5 requests a second, 83% of the throttle; 20 people active at once, in a meeting say, would
+need 6.7 a second, more than twice it. Each change also makes every tab in view read the notes again at its next
+check, one request for each 50 notes it holds, up to 10. When AWS answers busy, the page waits longer before its next
+check, up to 30 seconds, and other requests try again after a moment, so changes show later rather than fail.
+
+So the default of 3 is too tight for a team of about 20. The proposal is to raise the default `max_concurrent_requests`
+to 10, the most the module accepts: half of it fits 15 active tabs, the typical 20 use a quarter of it, and 20 all
+active use two thirds. That raises the most a month can cost with the throttle from $586.06 to $1,618.41; the typical
+month stays the same, since the throttle bounds the checks but does not set their pace. Until then, a team with more
+than about 4 people active at once should raise it.
 
 Not counted: requests over the throttle, which AWS turns away, and the answers AWS itself sends, with their
 connections' TLS handshakes; AWS does not say whether it bills those bytes.
