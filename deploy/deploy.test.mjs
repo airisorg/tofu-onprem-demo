@@ -247,6 +247,16 @@ test('the README\'s costs are the ones deploy/cost.mjs works out', async () => {
   assert.ok(row('Nuon adds').endsWith(`| ${usd(Math.round(fixed * 100) / 100)} |`), 'Nuon fixed');
 });
 
+test('the installer\'s front page gives the month deploy/cost.mjs works out: Nuon\'s fixed parts plus the typical team', async () => {
+  const { nuonFixed, typicalMonth } = await import('./cost.mjs');
+  const { cost } = JSON.parse(read('./nuon/installer.json'));
+  const fixed = Object.values(nuonFixed()).reduce((a, b) => a + b, 0);
+  const typical = typicalMonth().reduce((a, l) => a + l.usd, 0);
+  assert.equal(cost.monthly, Math.round(fixed + typical), 'about this much a month');
+  assert.ok(cost.note.includes(`$${Math.round(fixed)} of it`), `the installer's part: ${cost.note}`);
+  assert.ok(cost.note.includes(`a team of 20 adds about $${Math.round(typical)}`), `the team's part: ${cost.note}`);
+});
+
 test('the cost of the checks for changes is counted at the page\'s own pace', async () => {
   const { AWAY_CHECK_SECONDS, CHECK_SECONDS, IN_VIEW, QUIET_CHECK_SECONDS, checkRate, checksPerDay, mostPerMonth, tabsThatFit, throttled, typicalMonth } = await import('./cost.mjs');
   const page = read('../app/page/notes.js');

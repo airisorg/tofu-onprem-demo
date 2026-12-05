@@ -2,10 +2,62 @@
   "name": "Shared Notes",
   "description": "A notes page for your team that runs in your own AWS account. The notes never leave it.",
   "slug": "shared-notes",
+  "logo_url": "https://raw.githubusercontent.com/airisorg/tofu-onprem-demo/nuon/deploy/nuon/icon.svg",
   "homepage_url": "https://github.com/airisorg/tofu-onprem-demo",
   "documentation_url": "https://github.com/airisorg/tofu-onprem-demo#readme",
   "github_url": "https://github.com/airisorg/tofu-onprem-demo",
   "post_install_markdown": "## Shared Notes is running\n\nOpen the notes page from this install's outputs (`app_url`).\n\nAnyone with the link can sign in with their email and gets a code.",
   "copyright_markdown": "Shared Notes is a sample app, licensed under Apache-2.0.",
-  "footer_markdown": "[Source](https://github.com/airisorg/tofu-onprem-demo) | [License](https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE)"
+  "footer_markdown": "[Source](https://github.com/airisorg/tofu-onprem-demo) | [License](https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE)",
+  "vendor_name": "Tofu",
+  "licence": "Apache-2.0",
+  "licence_url": "https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE",
+  "screenshots": [
+    {
+      "src": "/samples/shared-notes.png",
+      "alt": "The notes page: a box to write a note, a pinned note and the team's other notes",
+      "width": 1600,
+      "height": 1028
+    }
+  ],
+  "highlights": [
+    {
+      "title": "Stays in your account",
+      "text": "The notes live in one DynamoDB table that you own."
+    },
+    {
+      "title": "Sign in with a code",
+      "text": "Anyone with the link signs in with their email and a code."
+    },
+    {
+      "title": "Live for everyone",
+      "text": "Other people's notes show up without a reload."
+    }
+  ],
+  "resources": [
+    {
+      "name": "Notes table",
+      "detail": "DynamoDB, billed per request"
+    },
+    {
+      "name": "Web page and API",
+      "detail": "one Lambda function behind an API Gateway HTTP API"
+    },
+    {
+      "name": "Sign-in",
+      "detail": "a Cognito user pool that emails each code, and a small function that checks sign-ups"
+    },
+    {
+      "name": "Logs",
+      "detail": "CloudWatch logs for both functions"
+    },
+    {
+      "name": "Base parts",
+      "detail": "a private DNS zone and an image registry"
+    }
+  ],
+  "cost": {
+    "monthly": 66,
+    "note": "The installer's machine and network are $64 of it; a team of 20 adds about $2. AWS bills you directly."
+  }
 }
