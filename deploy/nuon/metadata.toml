@@ -7,9 +7,6 @@ readme       = """
 # Shared Notes
 
 A notes page for a team. Its web page and API run in one Lambda function behind an API Gateway HTTP API, and the notes
-live in one DynamoDB table, all in your own AWS account. Your team signs in with a code that Cognito emails them; you
-add colleagues to the user pool.
-
-During setup, AWS emails your work email a link. Open it: the sign-in codes are sent from that address, and setup
-waits for the link before it finishes.
+live in one DynamoDB table, all in your own AWS account. Anyone with the notes page's link signs in with their email
+and a code that Cognito emails them, and everyone signed in shares the same notes.
 """

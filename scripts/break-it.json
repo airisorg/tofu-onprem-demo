@@ -856,12 +856,6 @@
     "to": "about $0.38 (mostly"
   },
   {
-    "name": "the deploy may take only Nuon's default half hour",
-    "file": "deploy/nuon/components/0-shared-notes.toml",
-    "from": "deploy_timeout    = \"60m\"",
-    "to": "deploy_timeout    = \"30m\""
-  },
-  {
     "name": "the page's daily cap on sign-in emails is skipped",
     "file": "app/server.js",
     "from": "      if (!await timed(r.trace, 'dynamodb', () => store.countCode(POOL_KEY, { day, max: EMAILS_PER_DAY }))) {",
