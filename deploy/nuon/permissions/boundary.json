@@ -173,19 +173,6 @@
     {
       "Effect": "Allow",
       "Action": [
-        "ses:GetEmailIdentity",
-        "ses:ListTagsForResource"
-      ],
-      "Resource": "arn:aws:ses:*:*:identity/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
         "cognito-idp:CreateUserPool",
         "cognito-idp:TagResource"
       ],
@@ -205,18 +192,6 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "iam:CreateServiceLinkedRole"
-      ],
-      "Resource": "arn:aws:iam::*:role/aws-service-role/email.cognito-idp.amazonaws.com/*",
-      "Condition": {
-        "StringEquals": {
-          "iam:AWSServiceName": "email.cognito-idp.amazonaws.com"
         }
       }
     },
