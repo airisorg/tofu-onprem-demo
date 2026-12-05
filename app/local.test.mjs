@@ -22,7 +22,7 @@ function ask(port, method, path, { body, token } = {}) {
 }
 
 test('a request no URL parser can read is answered with 400, and the server keeps running with its notes', async () => {
-  const server = serve({ port: 0, email: 'you@example.com', log: () => {} });
+  const server = serve({ port: 0, log: () => {} });
   await once(server, 'listening');
   const { port } = server.address();
   try {
@@ -33,22 +33,18 @@ test('a request no URL parser can read is answered with 400, and the server keep
   }
 });
 
-test('on this computer you sign in with the code it prints, where Cognito would email it, and nobody else can', async () => {
+test('on this computer anyone signs in with the code it prints, where Cognito would email it', async () => {
   const printed = [];
-  const server = serve({ port: 0, email: 'you@example.com', log: (line) => printed.push(line) });
+  const server = serve({ port: 0, log: (line) => printed.push(line) });
   await once(server, 'listening');
   const { port } = server.address();
   try {
-    assert.ok(printed.some((l) => l.includes('Sign in as you@example.com')), printed.join('\n'));
-    // Someone not in the pool is answered as anyone is (Cognito does not say who is in it), and gets no code.
-    const stranger = await ask(port, 'POST', '/api/sign-in', { body: { email: 'someone.else@example.com' } });
-    assert.equal(stranger.status, 200);
-    assert.ok(!printed.some((l) => l.includes('someone.else@example.com')), 'no code is printed for them');
-    assert.equal((await ask(port, 'POST', '/api/session', { body: { challenge: stranger.data.challenge, code: '12345678' } })).status, 401);
+    assert.ok(printed.some((l) => l.includes('Sign in with any email')), printed.join('\n'));
     const asked = await ask(port, 'POST', '/api/sign-in', { body: { email: 'you@example.com' } });
     assert.equal(asked.status, 200);
-    const code = /Sign-in code for you@example\.com: (\d{8})/.exec(printed.join('\n'))?.[1];
+    const code = /Sign-in code for you@example\.com: (\d{6})/.exec(printed.join('\n'))?.[1];
     assert.ok(code, 'the code is printed here');
+    assert.equal((await ask(port, 'POST', '/api/session', { body: { challenge: asked.data.challenge, code: code === '000000' ? '000001' : '000000' } })).status, 401, 'a wrong code');
     const signedIn = await ask(port, 'POST', '/api/session', { body: { challenge: asked.data.challenge, code } });
     assert.equal(signedIn.status, 200);
     assert.equal(signedIn.headers['set-cookie'], undefined, 'no cookie, here either');
@@ -56,6 +52,11 @@ test('on this computer you sign in with the code it prints, where Cognito would 
     assert.equal((await ask(port, 'POST', '/api/notes', { body: { text: 'On this computer' }, token })).status, 201);
     assert.deepEqual((await ask(port, 'GET', '/api/notes', { token })).data.notes.map((n) => n.text), ['On this computer']);
     assert.equal((await ask(port, 'GET', '/api/notes')).status, 401);
+    // Someone else, signed up just now, sees the same note.
+    const other = await ask(port, 'POST', '/api/sign-in', { body: { email: 'someone.else@example.com' } });
+    const otherCode = /Sign-in code for someone\.else@example\.com: (\d{6})/.exec(printed.join('\n'))?.[1];
+    const theirs = await ask(port, 'POST', '/api/session', { body: { challenge: other.data.challenge, code: otherCode } });
+    assert.deepEqual((await ask(port, 'GET', '/api/notes', { token: theirs.data.tokens.access })).data.notes.map((n) => n.text), ['On this computer']);
   } finally {
     server.close();
   }

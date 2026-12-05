@@ -11,7 +11,7 @@ import { gunzipSync } from 'node:zlib';
 import { localCognito, memoryStore } from './local.mjs';
 
 const require = createRequire(import.meta.url);
-const { createApp, limits } = require('./server.js');
+const { createApp, createTrigger, emailDay, limits } = require('./server.js');
 
 const HOST = 'a1b2c3d4e5.execute-api.us-east-2.amazonaws.com';
 const FUNCTION_ARN = 'arn:aws:lambda:us-east-2:123456789012:function:shared-notes-app';
@@ -65,9 +65,10 @@ const ENV = {
  * move, every log line kept, a count of each Cognito call, and an access portal (`portal`, or null for none) that keeps
  * each account it is asked about.
  */
-function setup({ env = ENV, local = false, store = memoryStore(), users = [EMAIL], cognito: wrap = (c) => c, portal = PORTAL } = {}) {
+function setup({ env = ENV, local = false, store = memoryStore(), users = [], cognito: wrap = (c) => c, portal = PORTAL } = {}) {
   const t = { clock: Date.UTC(2026, 10, 27, 12), logs: [], inbox: [], calls: {}, portalAsks: [] };
-  t.pool = localCognito({ region: 'us-east-2', poolId: POOL_ID, clientId: CLIENT_ID, users, now: () => t.clock, send: (to, code) => t.inbox.push({ to, code }) });
+  // The pool runs its triggers as Cognito does, against the app's own store: what the app counts is what they allow.
+  t.pool = localCognito({ region: 'us-east-2', poolId: POOL_ID, clientId: CLIENT_ID, users, now: () => t.clock, send: (to, code) => t.inbox.push({ to, code }), trigger: createTrigger({ store, now: () => t.clock }) });
   const counted = Object.fromEntries(Object.entries(t.pool).map(([k, v]) => [k, typeof v === 'function' ? (...a) => { t.calls[k] = (t.calls[k] ?? 0) + 1; return v(...a); } : v]));
   t.store = store;
   const asked = async (account) => { t.portalAsks.push(account); return portal; };
@@ -94,9 +95,16 @@ function setup({ env = ENV, local = false, store = memoryStore(), users = [EMAIL
     return { ...out, data: type.startsWith('application/json') && out.body ? JSON.parse(out.body) : undefined };
   };
   /** Step one: ask for a code. */
-  t.askCode = (email = EMAIL) => t.call('POST', '/api/sign-in', { body: { email }, token: null });
-  /** Both steps, with the code the inbox got: the tokens are kept for the next requests. */
+  t.asked = {};
+  t.askCode = (email = EMAIL) => {
+    t.asked[email.trim().toLowerCase()] = t.clock;
+    return t.call('POST', '/api/sign-in', { body: { email }, token: null });
+  };
+  /** Both steps, with the code the inbox got: the tokens are kept for the next requests. Just after another code for
+   * the same address, the clock first moves past the gap between two. */
   t.signIn = async (email = EMAIL) => {
+    const last = t.asked[email.toLowerCase()];
+    if (last !== undefined && t.clock < last + limits.CODE_GAP_S * 1000) t.clock = last + limits.CODE_GAP_S * 1000;
     const asked = await t.askCode(email);
     assert.equal(asked.statusCode, 200, JSON.stringify(asked.data));
     const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: t.inbox.at(-1).code }, token: null });
@@ -133,15 +141,19 @@ test('every notes route refuses a request without an access token, and reads no 
   assert.equal(t.inbox.length, 0);
 });
 
-test('a valid code signs in: Cognito emails it, and the answer is the session the pages use, with the tokens', async () => {
+test('a valid code signs in anyone: a new address joins the pool, Cognito emails it, and the answer is the session the pages use, with the tokens', async () => {
   const t = setup();
+  assert.equal(t.pool.has(EMAIL), false, 'nobody added them first');
   const asked = await t.askCode('  Sample.Teammate@Example.com ');
   assert.equal(asked.statusCode, 200);
-  assert.deepEqual(Object.keys(asked.data).sort(), ['challenge', 'to']);
+  assert.deepEqual(Object.keys(asked.data).sort(), ['challenge', 'hours', 'retryAt', 'to']);
   assert.equal(asked.data.to, 's***@e***', 'the address as Cognito shows it');
-  assert.deepEqual(t.inbox.map((m) => m.to), [EMAIL], 'one code, to the address in the pool, whatever its case or spaces');
-  assert.match(t.inbox[0].code, /^\d{8}$/);
-  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: ` ${t.inbox[0].code.slice(0, 4)} ${t.inbox[0].code.slice(4)} ` }, token: null });
+  assert.equal(asked.data.hours, 1, 'the code works an hour, as Cognito says');
+  assert.equal(asked.data.retryAt, new Date(t.clock + 60_000).toISOString(), 'another code in a minute');
+  assert.equal(t.pool.has(EMAIL), true, 'signed up');
+  assert.deepEqual(t.inbox.map((m) => m.to), [EMAIL], 'one code, to the address, whatever its case or spaces');
+  assert.match(t.inbox[0].code, /^\d{6}$/);
+  const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: ` ${t.inbox[0].code.slice(0, 3)} ${t.inbox[0].code.slice(3)} ` }, token: null });
   assert.equal(res.statusCode, 200);
   const { tokens, ...session } = res.data;
   assert.deepEqual(session, { team: 'Example team', version: 'v2', features: { search: true } });
@@ -151,17 +163,34 @@ test('a valid code signs in: Cognito emails it, and the answer is the session th
   // The same session GET /api/session gives, which the page reads on every visit.
   assert.deepEqual((await t.call('GET', '/api/session')).data, session);
   assert.equal((await t.call('POST', '/api/notes', { body: { text: 'Signed in by email' } })).statusCode, 201);
-  assert.deepEqual((await t.call('GET', '/api/notes')).data.notes.map((n) => n.text), ['Signed in by email']);
+  // Someone already in the pool signs in the same way, and is not signed up again.
+  const before = t.calls.signUp;
+  await t.signIn();
+  assert.equal(t.calls.signUp, before + 1, 'asked, and Cognito said the address is in the pool already');
+  assert.equal(t.inbox.length, 2);
+});
+
+test('every signed-in person sees and changes the same notes', async () => {
+  const t = setup();
+  await t.signIn(EMAIL);
+  assert.equal((await t.call('POST', '/api/notes', { body: { text: 'From the first person', author: 'First' } })).statusCode, 201);
+  await t.signIn(COLLEAGUE);
+  const seen = (await t.call('GET', '/api/notes')).data.notes;
+  assert.deepEqual(seen.map((n) => n.text), ['From the first person'], 'a colleague who signed up just now sees it');
+  assert.equal((await t.call('PATCH', `/api/notes/${seen[0].id}`, { body: { text: 'Changed by the colleague' } })).statusCode, 200);
+  await t.signIn(EMAIL);
+  assert.deepEqual((await t.call('GET', '/api/notes')).data.notes.map((n) => n.text), ['Changed by the colleague']);
 });
 
 test('a wrong code is refused with what to do, and the right one still works in the same sign-in', async () => {
   const t = setup();
   const asked = await t.askCode();
   const { code } = t.inbox[0];
-  const wrong = String((Number(code) + 1) % 100_000_000).padStart(8, '0');
+  const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, '0');
   const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: wrong }, token: null });
   assert.equal(res.statusCode, 401);
-  assert.equal(res.data.error, "That code doesn't match. Check the newest email from Shared notes and try again.");
+  assert.equal(res.data.error, "That code doesn't match. Check the newest email and try again.");
+  assert.equal(res.data.reason, 'wrong');
   assert.equal(res.data.tokens, undefined);
   assert.equal((await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code }, token: null })).statusCode, 200);
   // A code that is not a code is refused before Cognito is asked.
@@ -170,59 +199,122 @@ test('a wrong code is refused with what to do, and the right one still works in 
     assert.equal((await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: bad }, token: null })).statusCode, 400, bad);
   }
   assert.equal(t.calls.answerCode, before);
+  // Too many wrong codes: Cognito holds the address for up to an hour, and the page says so plainly.
+  const held = setup({ cognito: (c) => ({ ...c, answerCode: async () => { throw Object.assign(new Error('Attempt limit exceeded, please try after some time.'), { name: 'LimitExceededException' }); } }) });
+  const again = await held.askCode();
+  const tries = await held.call('POST', '/api/session', { body: { challenge: again.data.challenge, code: '123456' }, token: null });
+  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries for this email. Wait an hour, then ask for a new code.']);
 });
 
 test('an expired code is refused, and a new one works', async () => {
   const t = setup();
   const asked = await t.askCode();
-  t.clock += 11 * 60_000; // past the app client's 10 minutes
+  t.clock += 61 * 60_000; // past Cognito's hour
   const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: t.inbox[0].code }, token: null });
   assert.equal(res.statusCode, 401);
-  assert.equal(res.data.error, 'That code has expired. Ask for a new one.');
-  // Cognito may say so as ExpiredCodeException too, and a sign-in step the page sent back changed reads the same.
-  const expired = setup({ cognito: (c) => ({ ...c, answerCode: async () => { throw Object.assign(new Error('Invalid code provided, please request a code again.'), { name: 'ExpiredCodeException' }); } }) });
-  const again = await expired.askCode();
-  assert.equal((await expired.call('POST', '/api/session', { body: { challenge: again.data.challenge, code: expired.inbox[0].code }, token: null })).data.error, 'That code has expired. Ask for a new one.');
-  assert.equal((await t.call('POST', '/api/session', { body: { challenge: `${asked.data.challenge}x`, code: '12345678' }, token: null })).statusCode, 401);
+  assert.equal(res.data.error, 'That code has expired.');
+  assert.equal(res.data.reason, 'expired', 'the page offers a new code');
+  // A sign-in step the page sent back changed reads the same, before Cognito is asked.
+  assert.equal((await t.call('POST', '/api/session', { body: { challenge: `${asked.data.challenge}x`, code: '123456' }, token: null })).data.reason, 'expired');
+  assert.equal((await t.call('POST', '/api/session', { body: { challenge: Buffer.from('{"e":"not an address"}').toString('base64url'), code: '123456' }, token: null })).data.reason, 'expired');
   await t.signIn();
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
 });
 
-// Cognito hides who is in the pool, so an answer that differed for an address it sends nothing to would tell anyone who
-// is. The page says a code went out if the address can sign in, and whom to ask when none comes.
-test('a colleague not invited gets no code and the same answer as one who gets a code; once added, they can sign in', async () => {
+test('an address waits a minute between codes: the answer says when, nothing is sent or counted, and then it may ask again', async () => {
+  assert.equal(limits.CODE_GAP_S, 60);
   const t = setup();
-  const invited = await t.askCode();
-  const res = await t.askCode(COLLEAGUE);
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(Object.keys(res.data).sort(), Object.keys(invited.data).sort(), 'the same answer as for a code sent');
-  assert.equal(res.data.to, 's***@e***');
-  assert.equal(typeof res.data.challenge, 'string');
-  assert.equal(t.inbox.length, 1, 'only the invited address was sent a code');
-  assert.equal(t.store.codesKept(), 1, "and only its code is counted: the colleague's address leaves nothing in the table");
-  // A code typed for the step that opens nothing is refused as a code, never a server error.
-  assert.equal((await t.call('POST', '/api/session', { body: { challenge: res.data.challenge, code: '12345678' }, token: null })).statusCode, 401);
-  t.pool.invite(COLLEAGUE); // the AWS admin adds them in Cognito
-  await t.signIn(COLLEAGUE);
-  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
+  assert.equal((await t.askCode()).statusCode, 200);
+  t.clock += 18_000;
+  const held = await t.askCode(EMAIL.toUpperCase());
+  assert.equal(held.statusCode, 429, 'whatever its case');
+  assert.deepEqual([held.data.reason, held.data.retryAt, held.headers['Retry-After']], ['wait', new Date(t.clock + 42_000).toISOString(), '42']);
+  assert.equal(held.data.error, 'You can ask for another code in 42 seconds.');
+  assert.equal(t.inbox.length, 1, 'Cognito was not asked');
+  assert.equal((await t.askCode(COLLEAGUE)).statusCode, 200, 'another address is not held');
+  t.clock += 42_000;
+  assert.equal((await t.askCode()).statusCode, 200, 'a minute after the first');
+  // The held request was not counted against the address's day or the page's.
+  assert.equal(t.inbox.length, 3);
 });
 
-test("Cognito's other answers for an address it sends no code to read the same, never as a server error", async () => {
-  // For an address not in the pool, Cognito made up a different state per address, live on 11-30: a code step, a choice
-  // of sign-in (NoEmailCode here), and "PasswordResetRequiredException: Password reset required for the user".
-  for (const name of ['PasswordResetRequiredException', 'NoEmailCode', 'UserNotConfirmedException', 'UserNotFoundException', 'NotAuthorizedException']) {
-    const t = setup({ cognito: (c) => ({ ...c, startSignIn: async () => { throw Object.assign(new Error('Password reset required for the user'), { name }); } }) });
-    const res = await t.askCode();
-    assert.equal(res.statusCode, 200, name);
-    assert.deepEqual(Object.keys(res.data).sort(), ['challenge', 'to'], name);
-    assert.equal(res.data.to, 's***@e***', name);
-    assert.ok(res.data.challenge.length >= 2000, `${name}: the step is as long as one with Cognito's own session`);
-    assert.equal(t.inbox.length, 0, `${name}: no code was sent`);
-    assert.equal(t.store.codesKept(), 0, `${name}: none is counted`);
+test('an address may ask for 10 codes an email day: the next waits for 09:00 UTC, and nobody else is held', async () => {
+  assert.equal(limits.CODES_PER_DAY, 10);
+  const t = setup();
+  t.clock = Date.UTC(2026, 10, 27, 7, 0);
+  for (let i = 0; i < limits.CODES_PER_DAY; i += 1) {
+    assert.equal((await t.askCode()).statusCode, 200, `code ${i + 1}`);
+    t.clock += 60_000;
   }
-  // Anything else is still the server's own failure, and said as one.
-  const odd = setup({ cognito: (c) => ({ ...c, startSignIn: async () => { throw Object.assign(new Error('internal'), { name: 'InternalErrorException' }); } }) });
-  assert.equal((await odd.askCode()).statusCode, 500);
+  const held = await t.askCode();
+  assert.equal(held.statusCode, 429);
+  assert.equal(held.data.error, 'That email has had 10 codes today. Use the newest one.');
+  assert.deepEqual([held.data.reason, held.data.resetAt], ['address-day', '2026-11-27T09:00:00.000Z']);
+  assert.equal(held.headers['Retry-After'], String(110 * 60), 'from 07:10 until 09:00 UTC');
+  assert.equal(t.inbox.length, limits.CODES_PER_DAY, 'Cognito was not asked for the eleventh');
+  assert.equal((await t.askCode(COLLEAGUE)).statusCode, 200, 'another address is not held');
+  t.clock = Date.UTC(2026, 10, 27, 9, 0);
+  assert.equal((await t.askCode()).statusCode, 200, 'a new email day');
+});
+
+test('the email day starts at 09:00 UTC, when Cognito\'s own count starts again', () => {
+  assert.equal(limits.DAY_STARTS_UTC_HOUR, 9);
+  assert.deepEqual(emailDay(Date.UTC(2026, 11, 5, 8, 59, 59)), { day: '2026-12-04', ends: Date.UTC(2026, 11, 5, 9) });
+  assert.deepEqual(emailDay(Date.UTC(2026, 11, 5, 9)), { day: '2026-12-05', ends: Date.UTC(2026, 11, 6, 9) });
+  assert.deepEqual(emailDay(Date.UTC(2026, 11, 5, 23, 30)), { day: '2026-12-05', ends: Date.UTC(2026, 11, 6, 9) });
+  assert.deepEqual(emailDay(Date.UTC(2027, 0, 1, 3)), { day: '2026-12-31', ends: Date.UTC(2027, 0, 1, 9) });
+});
+
+test('the page sends at most 45 sign-in emails a day, whoever asks: the 46th is "used up" with the exact reset, and people already signed in keep working', async () => {
+  assert.equal(limits.EMAILS_PER_DAY, 45);
+  const t = setup();
+  t.clock = Date.UTC(2026, 11, 5, 18, 0);
+  await t.signIn('already.in@example.com');
+  for (let i = 1; i < limits.EMAILS_PER_DAY; i += 1) assert.equal((await t.askCode(`person${i}@example.com`)).statusCode, 200, `email ${i + 1}`);
+  assert.equal(t.inbox.length, 45);
+  const out = await t.askCode('one.more@example.com');
+  assert.equal(out.statusCode, 429);
+  assert.deepEqual(out.data, { error: 'Sign-in emails are used up for today.', reason: 'used-up', resetAt: '2026-12-06T09:00:00.000Z' });
+  assert.equal(out.headers['Retry-After'], String(15 * 3600));
+  assert.equal(t.inbox.length, 45, 'Cognito was not asked');
+  assert.equal(t.pool.has('one.more@example.com'), false, 'nor signed up');
+  // A resend counts as much as a first code: it is one more email.
+  t.clock += 60_000;
+  assert.equal((await t.askCode('person1@example.com')).data.reason, 'used-up');
+  // The refused address is not held by its own cap or gap once the day turns.
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200, 'signed in already: the notes still open');
+  t.clock = Date.UTC(2026, 11, 6, 9, 0);
+  assert.equal((await t.askCode('one.more@example.com')).statusCode, 200, 'the emails come back at 09:00 UTC');
+});
+
+test('when Cognito says its own emails are used up first, the page says the same until 09:00 UTC, and counts nothing it did not send', async () => {
+  const t = setup();
+  t.clock = Date.UTC(2026, 11, 5, 6, 30);
+  assert.equal((await t.askCode('first@example.com')).statusCode, 200);
+  t.pool.failNextCode(Object.assign(new Error('Exceeded daily email limit for the operation or the account. If a higher limit is required, please configure your user pool to use your own Amazon SES configuration for sending email.'), { name: 'LimitExceededException' }));
+  const out = await t.askCode(EMAIL);
+  assert.deepEqual([out.statusCode, out.data.reason, out.data.resetAt], [429, 'used-up', '2026-12-05T09:00:00.000Z']);
+  const calls = t.calls.sendCode;
+  t.clock += 60 * 60_000;
+  assert.equal((await t.askCode(COLLEAGUE)).data.reason, 'used-up', 'later the same day, Cognito is not asked again');
+  assert.equal(t.calls.sendCode, calls);
+  t.clock = Date.UTC(2026, 11, 5, 9, 0);
+  assert.equal((await t.askCode(EMAIL)).statusCode, 200, 'a new day; the refused code held no gap');
+  // Cognito's other limit is one address's, an hour long: said plainly, and the page's day is not spent.
+  t.pool.failNextCode(Object.assign(new Error('Attempt limit exceeded, please try after some time.'), { name: 'LimitExceededException' }));
+  const tries = await t.askCode(COLLEAGUE);
+  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries for this email. Wait an hour, then ask for a new code.']);
+  t.clock += 60_000;
+  assert.equal((await t.askCode('third@example.com')).statusCode, 200);
+});
+
+test('a sign-up or email Cognito refuses for another reason is the server\'s own failure, and nothing is counted', async () => {
+  for (const which of ['signUp', 'sendCode']) {
+    const t = setup({ cognito: (c) => ({ ...c, [which]: async () => { throw Object.assign(new Error('internal'), { name: 'InternalErrorException' }); } }) });
+    assert.equal((await t.askCode()).statusCode, 500, which);
+    assert.equal(t.store.codesKept(), 0, `${which}: no code went out, so none is counted`);
+    assert.equal(t.inbox.length, 0);
+  }
 });
 
 test('a person removed from the pool cannot renew their sign-in, and their access ends within the hour', async () => {
@@ -233,9 +325,9 @@ test('a person removed from the pool cannot renew their sign-in, and their acces
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 200, 'the access token already given works until it expires');
   t.clock += 60 * 60_000;
   assert.equal((await t.call('GET', '/api/notes')).statusCode, 401);
-  const before = t.inbox.length;
-  assert.equal((await t.askCode()).statusCode, 200, 'answered as anyone is');
-  assert.equal(t.inbox.length, before, 'and no new code is sent');
+  // Anyone may sign in, so they may sign up again with the same address.
+  await t.signIn();
+  assert.equal((await t.call('GET', '/api/notes')).statusCode, 200);
 });
 
 test('the refresh token renews access for the page; signing out revokes it', async () => {
@@ -312,31 +404,13 @@ test('the pool\'s keys are read once, and again at most every five minutes for a
   assert.match((await first.call('GET', '/api/notes')).headers['Server-Timing'], /^cognito;dur=[\d.]+, dynamodb;dur=[\d.]+, app;dur=[\d.]+$/);
 });
 
-test('an address may ask for 10 codes a day: the next waits for tomorrow, and nobody else is held', async () => {
-  assert.equal(limits.CODES_PER_DAY, 10);
-  const t = setup({ users: [EMAIL, COLLEAGUE] });
-  t.clock = Date.UTC(2026, 10, 27, 23, 0);
-  for (let i = 0; i < limits.CODES_PER_DAY; i += 1) assert.equal((await t.askCode()).statusCode, 200, `code ${i + 1}`);
-  const held = await t.askCode(EMAIL.toUpperCase());
-  assert.equal(held.statusCode, 429, 'whatever its case');
-  assert.equal(held.data.error, 'That email has had 10 codes today. Use the newest one, or ask again tomorrow.');
-  assert.equal(held.headers['Retry-After'], '3600', 'until midnight UTC');
-  assert.equal(t.inbox.length, limits.CODES_PER_DAY, 'Cognito was not asked for the eleventh');
-  assert.equal((await t.askCode(COLLEAGUE)).statusCode, 200, 'another address is not held');
-  t.clock += 3600 * 1000;
-  assert.equal((await t.askCode()).statusCode, 200, 'a new day');
-  // Codes that never went out are not counted: an address with no sign-in can ask as often as it likes, and costs nothing.
-  for (let i = 0; i < 30; i += 1) assert.equal((await t.askCode('nobody@example.com')).statusCode, 200);
-  assert.equal(t.store.codesKept(), 2);
-});
-
 test('no page, answer or log line holds a code, an address, a token or the sign-in step', async () => {
   const t = setup();
   const asked = await t.askCode();
   const { code } = t.inbox[0];
   const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code }, token: null });
   t.access = res.data.tokens.access;
-  await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: '00000000' }, token: null });
+  await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: '000000' }, token: null });
   await t.askCode(COLLEAGUE);
   await t.call('GET', '/api/notes');
   await t.call('POST', '/api/session/refresh', { body: { refresh: res.data.tokens.refresh }, token: null });
@@ -351,7 +425,7 @@ test('no page, answer or log line holds a code, an address, a token or the sign-
   assert.deepEqual(t.logs.map((l) => [l.route, l.status]), [['sign-in', 200], ['session-start', 200], ['session-start', 401], ['sign-in', 200], ['list', 200], ['refresh', 200], ['sign-out', 204], ['page', 200]]);
   assert.equal(typeof t.logs[0].cognito_ms, 'number');
   // An error Cognito words with the address or the code keeps its words in the log with those taken out.
-  const loud = setup({ cognito: (c) => ({ ...c, startSignIn: async (email) => { throw Object.assign(new Error(`1 validation error detected: Value '${email}' at 'userName' failed; code 12345678; token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0`), { name: 'InvalidParameterException' }); } }) });
+  const loud = setup({ cognito: (c) => ({ ...c, sendCode: async (email) => { throw Object.assign(new Error(`1 validation error detected: Value '${email}' at 'userName' failed; code 12345678; token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0`), { name: 'InvalidParameterException' }); } }) });
   const failed = await loud.askCode();
   assert.equal(failed.statusCode, 500);
   assert.equal(loud.logs.at(-1).error, 'InvalidParameterException');
@@ -368,14 +442,14 @@ test('the sign-in steps take only what they need', async () => {
   ];
   for (const [body, status] of cases) assert.equal((await t.call('POST', '/api/sign-in', { body, token: null })).statusCode, status, JSON.stringify(body).slice(0, 60));
   assert.equal(t.inbox.length, 0);
-  assert.equal((await t.call('POST', '/api/session', { body: { code: '12345678' }, token: null })).statusCode, 400, 'no sign-in step');
+  assert.equal((await t.call('POST', '/api/session', { body: { code: '123456' }, token: null })).statusCode, 400, 'no sign-in step');
   assert.equal((await t.call('POST', '/api/session/refresh', { body: {}, token: null })).statusCode, 400);
   assert.equal((await t.call('POST', '/api/sign-out', { body: {}, token: null })).statusCode, 400);
 });
 
 test('Cognito busy is "try again in a moment", not a failure', async () => {
   const busy = () => { throw Object.assign(new Error('Rate exceeded'), { name: 'TooManyRequestsException' }); };
-  const t = setup({ cognito: (c) => ({ ...c, startSignIn: async () => busy() }) });
+  const t = setup({ cognito: (c) => ({ ...c, sendCode: async () => busy() }) });
   const res = await t.askCode();
   assert.equal(res.statusCode, 503);
   assert.equal(res.headers['Retry-After'], '1');

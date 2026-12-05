@@ -78,7 +78,7 @@ const cents = (usd) => Math.round(usd * 100) / 100;
 // (measured from a function URL on 2026-11-28, before the API went in front of it, and not measured again from the
 // API's address; AWS does not say whether it bills these bytes, so they are counted), and every packet carries its own
 // IP and TCP headers. API Gateway bills what it sends at the same data transfer prices.
-export const ANSWER_BYTES = 15_000;
+export const ANSWER_BYTES = 17_000;
 const TLS_BYTES = 6_000;
 const PACKET_OVERHEAD = 1.06; // 52 to 72 bytes of headers in each packet of up to 1,500
 // An answer that carries notes sends at most ANSWER_BYTES more than JSON_GROWTH times the bytes of the notes it read or
