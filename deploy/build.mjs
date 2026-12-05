@@ -1,21 +1,20 @@
-// Remakes the built files this repo commits, from their sources:
+// Remakes the built file this repo commits, from its sources:
 //
-//   deploy/nuon/terraform/lambda.zip        the app (app/server.js with app/page/ inlined), as index.js
-//   deploy/nuon/terraform/sender-wait.zip   the first deploy's wait for the sign-in sender (deploy/sender-wait.js)
+//   deploy/nuon/terraform/lambda.zip   the app (app/server.js with app/page/ inlined), as index.js; the module runs it
+//                                      twice, as the app and as the user pool's triggers
 //
 //   npm run build             write them
 //   npm run build -- --check  change nothing; fail if one is out of date
 //
-// They are committed, not made by Terraform: Nuon plans and applies in separate jobs, so a zip made during the plan may
-// be gone by the apply. The same sources always make the same bytes, and deploy/deploy.test.mjs fails on a stale one.
+// It is committed, not made by Terraform: Nuon plans and applies in separate jobs, so a zip made during the plan may be
+// gone by the apply. The same sources always make the same bytes, and deploy/deploy.test.mjs fails on a stale one.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { lambdaZip, storedZip } from '../app/bundle.mjs';
+import { lambdaZip } from '../app/bundle.mjs';
 
 export const OUTPUTS = {
   'deploy/nuon/terraform/lambda.zip': () => lambdaZip(),
-  'deploy/nuon/terraform/sender-wait.zip': () => storedZip([['index.js', readFileSync(new URL('./sender-wait.js', import.meta.url))]]),
 };
 
 const root = new URL('../', import.meta.url);

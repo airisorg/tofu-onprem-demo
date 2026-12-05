@@ -169,8 +169,7 @@ export function localCognito({
     async keys() {
       return [{ ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' }];
     },
-    // For tests: what an AWS admin changes in the pool, what Cognito refuses, and tokens with chosen claims or keys.
-    invite: add,
+    // For tests: who is in the pool, what Cognito refuses, and tokens with chosen claims or keys.
     failNextCode: (err) => { failNext = err; },
     has: (email) => people.has(email.toLowerCase()),
     removePerson: (email) => {

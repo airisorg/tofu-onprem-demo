@@ -2,7 +2,7 @@
 # holds a secret or a note: ids, names and the page's address only.
 
 output "app_url" {
-  description = "The notes page. The AWS admin opens it first and signs in with their email."
+  description = "The notes page. Anyone with this address signs in with their email."
   value       = aws_apigatewayv2_api.app.api_endpoint
 }
 
@@ -12,7 +12,7 @@ output "version" {
 }
 
 output "user_pool_id" {
-  description = "The Cognito user pool of who may sign in. The AWS admin adds colleagues to it."
+  description = "The Cognito user pool of everyone who has signed in."
   value       = aws_cognito_user_pool.staff.id
 }
 
@@ -36,9 +36,9 @@ output "resources_json" {
     { type = "AWS::IAM::ManagedPolicy", id = aws_iam_policy.boundary.name },
     { type = "AWS::IAM::Role", id = aws_iam_role.app.name },
     { type = "AWS::Lambda::Function", id = aws_lambda_function.app.function_name },
-    { type = "AWS::Logs::LogGroup", id = aws_cloudwatch_log_group.sender_wait.name },
-    { type = "AWS::IAM::Role", id = aws_iam_role.sender_wait.name },
-    { type = "AWS::Lambda::Function", id = aws_lambda_function.sender_wait.function_name },
+    { type = "AWS::Logs::LogGroup", id = aws_cloudwatch_log_group.triggers.name },
+    { type = "AWS::IAM::Role", id = aws_iam_role.triggers.name },
+    { type = "AWS::Lambda::Function", id = aws_lambda_function.triggers.function_name },
     { type = "AWS::Cognito::UserPool", id = aws_cognito_user_pool.staff.id },
     { type = "AWS::Cognito::UserPoolClient", id = aws_cognito_user_pool_client.page.id },
     { type = "AWS::ApiGatewayV2::Api", id = aws_apigatewayv2_api.app.id },

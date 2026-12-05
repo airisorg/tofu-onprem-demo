@@ -21,14 +21,14 @@ const statements = (text) => [...text.matchAll(/^\s*\{ Sid = "([A-Za-z]+)", Effe
   .map(([, sid, action, resource]) => ({ sid, actions: JSON.parse(action.startsWith('[') ? action : `[${action}]`), resource: resource.trim() }));
 
 test('the committed zips match their sources (npm run build)', () => {
-  assert.deepEqual(Object.keys(OUTPUTS), ['deploy/nuon/terraform/lambda.zip', 'deploy/nuon/terraform/sender-wait.zip']);
+  assert.deepEqual(Object.keys(OUTPUTS), ['deploy/nuon/terraform/lambda.zip']);
   for (const [file, make] of Object.entries(OUTPUTS)) {
     assert.ok(readFileSync(new URL(`../${file}`, import.meta.url)).equals(make()), `${file} is out of date: run npm run build`);
   }
 });
 
-test('each zip holds index.js alone, stored, readable by Lambda, with the right checksum', () => {
-  for (const name of ['lambda.zip', 'sender-wait.zip']) {
+test('the zip holds index.js alone, stored, readable by Lambda, with the right checksum', () => {
+  for (const name of ['lambda.zip']) {
     const zip = readFileSync(new URL(`./nuon/terraform/${name}`, import.meta.url));
     const nameLength = zip.readUInt16LE(26);
     const data = zip.subarray(30 + nameLength, 30 + nameLength + zip.readUInt32LE(18));
@@ -60,6 +60,7 @@ test('the bundled index.js runs on its own and serves the same page as the sourc
     assert.equal(a.statusCode, 200);
     assert.equal(a.body, b.body);
     assert.equal(typeof built.handler, 'function');
+    assert.equal(typeof built.trigger, 'function', 'the user pool triggers\' handler, index.trigger');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -102,26 +103,27 @@ test('the app may touch only its own logs and table and list IAM Identity Center
     // The one call the access portal takes: ListInstances has no resource type, so "*" is the narrowest AWS takes.
     { sid: 'AccessPortal', actions: ['sso:ListInstances'], resource: '"*"' },
   ]);
-  assert.deepEqual(statements(block('aws_iam_role_policy', 'sender_wait')), [
-    { sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resource: '"${aws_cloudwatch_log_group.sender_wait.arn}:*"' },
-    { sid: 'OwnSender', actions: ['ses:GetEmailIdentity'], resource: 'local.sender_arn' },
+  // The pool's triggers read the table's sign-in counts, and write nothing.
+  assert.deepEqual(statements(block('aws_iam_role_policy', 'triggers')), [
+    { sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resource: '"${aws_cloudwatch_log_group.triggers.arn}:*"' },
+    { sid: 'ReadCounts', actions: ['dynamodb:Query'], resource: 'aws_dynamodb_table.notes.arn' },
   ]);
   // The boundary names the same parts by the names the module gives them, so it exists before they do.
   assert.deepEqual(statements(block('aws_iam_policy', 'boundary')), [
-    { sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resource: '["${local.arn}:logs:${local.where}:log-group:${local.log_group}:*", "${local.arn}:logs:${local.where}:log-group:${local.wait_logs}:*"]' },
+    { sid: 'OwnLogs', actions: ['logs:CreateLogStream', 'logs:PutLogEvents'], resource: '["${local.arn}:logs:${local.where}:log-group:${local.log_group}:*", "${local.arn}:logs:${local.where}:log-group:${local.trigger_logs}:*"]' },
     { sid: 'OwnTable', actions: ['dynamodb:Query', 'dynamodb:PutItem', 'dynamodb:UpdateItem', 'dynamodb:DeleteItem'], resource: '"${local.arn}:dynamodb:${local.where}:table/${local.name}-notes"' },
     { sid: 'AccessPortal', actions: ['sso:ListInstances'], resource: '"*"' },
-    { sid: 'SenderStatus', actions: ['ses:GetEmailIdentity'], resource: '"${local.arn}:ses:${local.where}:identity/*"' },
   ]);
-  assert.match(tf, /log_group = "\/aws\/lambda\/\$\{local\.name\}-app"\n/);
-  assert.match(tf, /wait_logs = "\/aws\/lambda\/\$\{local\.name\}-sender-wait"\n/);
+  assert.match(tf, /log_group {4}= "\/aws\/lambda\/\$\{local\.name\}-app"\n/);
+  assert.match(tf, /trigger_logs = "\/aws\/lambda\/\$\{local\.name\}-triggers"\n/);
   assert.match(block('aws_cloudwatch_log_group', 'app'), /name\s+= local\.log_group/);
-  assert.match(block('aws_cloudwatch_log_group', 'sender_wait'), /name\s+= local\.wait_logs/);
+  assert.match(block('aws_cloudwatch_log_group', 'triggers'), /name\s+= local\.trigger_logs/);
+  assert.ok(!/ses:|sender/.test(tf), 'nothing reads or waits for an SES sender');
   assert.match(block('aws_dynamodb_table', 'notes'), /name\s+= "\$\{local\.name\}-notes"/);
   assert.ok(!/cognito-idp:|secretsmanager:/.test(tf), 'no role here may call Cognito or read a secret');
 });
 
-test('the user pool: Essentials, sign-in by emailed code through SES from the admin\'s confirmed address, only an admin adds people', () => {
+test('the user pool: Essentials, anyone signs up, Cognito\'s own email sends the code, and the code is the only way in', () => {
   const pool = block('aws_cognito_user_pool', 'staff');
   for (const line of [
     'user_pool_tier           = "ESSENTIALS"',
@@ -130,20 +132,36 @@ test('the user pool: Essentials, sign-in by emailed code through SES from the ad
     'deletion_protection      = "INACTIVE"',
     'case_sensitive = false',
     'attributes_require_verification_before_update = ["email"]',
-    'allow_admin_create_user_only = true',
-    'name     = "admin_only"',
-    'allowed_first_auth_factors = ["PASSWORD", "EMAIL_OTP"]',
-    'email_sending_account = "DEVELOPER"',
-    'source_arn            = local.sender_arn',
-    'from_email_address    = "Shared notes <${var.admin_email}>"',
-    'depends_on = [aws_lambda_invocation.sender_wait_3]',
+    'allow_admin_create_user_only = false',
+    'name     = "verified_email"',
+    'allowed_first_auth_factors = ["PASSWORD"]',
+    'email_sending_account = "COGNITO_DEFAULT"',
+    'default_email_option = "CONFIRM_WITH_CODE"',
+    'email_subject        = "Your Shared Notes sign-in code"',
+    'email_message        = "Your sign-in code: {####}. It works for 1 hour."',
+    'pre_sign_up    = aws_lambda_function.triggers.arn',
+    'custom_message = aws_lambda_function.triggers.arn',
   ]) assert.ok(pool.includes(line), line);
-  assert.ok(!/password_policy|lambda_config|sms_configuration|domain/.test(pool));
-  // The setup stack makes the sender (deploy/nuon.test.mjs): the module names it by the admin's address in this account
-  // and Region, and makes, changes and deletes no SES identity of its own.
-  assert.match(tf, /^ {2}sender {5}= var\.admin_email\n {2}sender_arn = "\$\{local\.arn\}:ses:\$\{local\.where\}:identity\/\$\{var\.admin_email\}"\n/m);
+  // One way to recover an account, the emailed code: no phone, no admin.
+  assert.equal(pool.match(/recovery_mechanism \{/g).length, 1);
+  // No SES: no sender, no from address, nothing to confirm; and none of password_policy, SMS, hosted sign-in.
+  assert.ok(!/source_arn|from_email_address|DEVELOPER|EMAIL_OTP|password_policy|sms_configuration|domain|depends_on/.test(pool));
+  assert.ok(!/password/i.test(pool.replace(/allowed_first_auth_factors = \["PASSWORD"\]/, '')), 'no word of a password in what Cognito sends');
   assert.ok(!/resource "aws_sesv?2?_/.test(tf), 'the module makes no SES resource');
   assert.ok(!/aws_cognito_user_pool_domain|aws_cognito_identity_provider/.test(tf), 'no hosted sign-in and no outside identity provider');
+});
+
+test('the triggers function runs the app\'s own zip as index.trigger, with the table to read, and only this pool may call it', () => {
+  const fn = block('aws_lambda_function', 'triggers');
+  for (const [key, value] of Object.entries({ runtime: '"nodejs22.x"', handler: '"index.trigger"', memory_size: 128, timeout: 5 })) {
+    assert.match(fn, new RegExp(`\\n\\s+${key}\\s+= ${value.toString().replace('.', '\\.')}\\s`), key);
+  }
+  assert.match(fn, /filename\s+= "\$\{path\.module\}\/lambda\.zip"/);
+  assert.match(fn, /source_code_hash = filebase64sha256\("\$\{path\.module\}\/lambda\.zip"\)/);
+  assert.deepEqual([...fn.matchAll(/^\s{6}([A-Z_]+)\s*=/gm)].map((m) => m[1]), ['TABLE_NAME'], 'the table, and not the pool: the pool names this function');
+  assert.match(fn, /log_group\s+= aws_cloudwatch_log_group\.triggers\.name/);
+  assert.match(block('aws_lambda_permission', 'cognito'), /function_name = aws_lambda_function\.triggers\.function_name\s*principal\s+= "cognito-idp\.amazonaws\.com"\s*source_arn\s+= aws_cognito_user_pool\.staff\.arn/);
+  assert.ok(!/aws_lambda_invocation/.test(tf), 'nothing runs at deploy time');
 });
 
 test('the app client signs in by code and refreshes, keeps no secret, hides who exists, revokes on sign-out, and its tokens last an hour', async () => {
@@ -164,23 +182,15 @@ test('the app client signs in by code and refreshes, keeps no secret, hides who 
   // The function's local stand-in keeps a sign-in open as long as the client does, and its tokens last as long.
   const t = { clock: 0, inbox: [] };
   const pool = localCognito({ now: () => t.clock, send: (to, code) => t.inbox.push(code) });
-  const step = await pool.startSignIn('you@example.com');
-  t.clock = SIGN_IN_MINUTES * 60_000;
-  const { expiresIn } = await pool.answerCode({ username: step.username, session: step.session, code: t.inbox[0] });
+  await pool.signUp('you@example.com');
+  await pool.sendCode('you@example.com');
+  const { expiresIn } = await pool.answerCode({ email: 'you@example.com', code: t.inbox[0] });
   assert.equal(expiresIn, ACCESS_MINUTES * 60);
 });
 
-test('the AWS admin is made ahead with their address confirmed, and Cognito sends them no invitation and no password', () => {
-  const admin = block('aws_cognito_user', 'admin');
-  assert.match(admin, /username\s+= var\.admin_email\n/);
-  assert.match(admin, /message_action = "SUPPRESS"/);
-  assert.match(admin, /email\s+= var\.admin_email\s+email_verified = "true"/);
-  assert.ok(!/password/.test(admin));
-  const vars = read('./nuon/terraform/variables.tf');
-  const [, pattern] = /variable "admin_email" \{[\s\S]*?regex\("((?:[^"\\]|\\.)+)", var\.admin_email\)/.exec(vars);
-  const fits = (v) => new RegExp(JSON.parse(`"${pattern}"`), 'u').test(v);
-  for (const ok of ['it-admin@example.com', 'Ada.Lovelace+notes@mail.example.co.uk', "o'brien@example.org"]) assert.ok(fits(ok), ok);
-  for (const bad of ['', 'no-at-sign', 'two@@example.com', 'space in@example.com', 'it-admin@example', '<it-admin@example.com>', 'a@b.com\n']) assert.ok(!fits(bad), JSON.stringify(bad));
+test('nobody is made ahead, and no setting asks for an email: everyone signs up the same way', () => {
+  assert.ok(!/resource "aws_cognito_user" /.test(tf));
+  assert.ok(!/admin_email/.test(tf + read('./nuon/terraform/variables.tf') + read('./nuon/terraform/outputs.tf')));
 });
 
 test('the table caps its reads and writes and keeps 35 days of backups', () => {
@@ -198,7 +208,7 @@ test('the web address is an HTTP API that hands every request to the function, a
   assert.match(block('aws_apigatewayv2_route', 'app'), /route_key\s+= "\$default"[\s\S]*?authorization_type = "NONE"/);
   assert.match(block('aws_apigatewayv2_stage', 'app'), /name\s+= "\$default"[\s\S]*?auto_deploy = true[\s\S]*?depends_on = \[aws_apigatewayv2_route\.app\]/);
   const permissions = [...tf.matchAll(/resource "aws_lambda_permission" "([a-z_]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(permissions, ['api']);
+  assert.deepEqual(permissions, ['cognito', 'api']);
   assert.match(block('aws_lambda_permission', 'api'), /function_name = aws_lambda_function\.app\.function_name[\s\S]*?principal\s+= "apigateway\.amazonaws\.com"\s*source_arn\s+= "\$\{aws_apigatewayv2_api\.app\.execution_arn\}\/\*"/);
   const outputs = read('./nuon/terraform/outputs.tf');
   assert.deepEqual([...outputs.matchAll(/^output "([a-z_]+)"/gm)].map((m) => m[1]), ['app_url', 'version', 'user_pool_id', 'notes_table', 'region', 'resources_json']);

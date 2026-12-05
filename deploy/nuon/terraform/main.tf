@@ -1,19 +1,15 @@
 # Shared notes as a Terraform module that Nuon runs in the customer's AWS account: a page and API in one Lambda
 # function, one DynamoDB table, an HTTP API whose stage throttles requests a second, and a Cognito user pool that signs
-# staff in with a code it emails them through SES. Everything is named for the Nuon install, and every role the module
+# in anyone with the page's address, with a code Cognito emails them itself. Everything is named for the Nuon install, and every role the module
 # makes is held to one permissions boundary that only the install's first deploy may create.
 
 locals {
   name = "notes-${var.install_id}"
   # The function's own parts, by name, so the boundary below can name them before they exist.
-  arn       = "arn:${data.aws_partition.current.partition}"
-  where     = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
-  log_group = "/aws/lambda/${local.name}-app"
-  wait_logs = "/aws/lambda/${local.name}-sender-wait"
-  # The address the sign-in codes come from. The install's setup stack makes it (deploy/nuon/cloudformation), so this
-  # module names it by its address and never makes or deletes it.
-  sender     = var.admin_email
-  sender_arn = "${local.arn}:ses:${local.where}:identity/${var.admin_email}"
+  arn          = "arn:${data.aws_partition.current.partition}"
+  where        = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
+  log_group    = "/aws/lambda/${local.name}-app"
+  trigger_logs = "/aws/lambda/${local.name}-triggers"
 }
 
 data "aws_partition" "current" {}
@@ -62,8 +58,8 @@ resource "aws_cloudwatch_log_group" "app" {
 
 # ---- The roles' boundary ------------------------------------------------------------------------------------------
 
-# The most any role this module makes may do: the app's logs, table and access-portal lookup, and the setup wait's
-# logs and its read of the sign-in sender. Each role's own policy below grants a part of this; IAM grants only what both
+# The most any role this module makes may do: the app's logs, table and access-portal lookup, and the user pool
+# triggers' logs and their read of the table. Each role's own policy below grants a part of this; IAM grants only what both
 # allow. Nuon's provision role may create this policy and its deprovision role may delete it, but no role may write a
 # new version of it, and the module's roles may be made or changed only with it as their boundary
 # (deploy/nuon/permissions/). So a later release cannot widen what the app may do: the change fails instead.
@@ -73,10 +69,9 @@ resource "aws_iam_policy" "boundary" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["${local.arn}:logs:${local.where}:log-group:${local.log_group}:*", "${local.arn}:logs:${local.where}:log-group:${local.wait_logs}:*"] },
+      { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["${local.arn}:logs:${local.where}:log-group:${local.log_group}:*", "${local.arn}:logs:${local.where}:log-group:${local.trigger_logs}:*"] },
       { Sid = "OwnTable", Effect = "Allow", Action = ["dynamodb:Query", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"], Resource = "${local.arn}:dynamodb:${local.where}:table/${local.name}-notes" },
       { Sid = "AccessPortal", Effect = "Allow", Action = "sso:ListInstances", Resource = "*" },
-      { Sid = "SenderStatus", Effect = "Allow", Action = "ses:GetEmailIdentity", Resource = "${local.arn}:ses:${local.where}:identity/*" },
     ]
   })
 }
@@ -149,25 +144,21 @@ resource "aws_lambda_function" "app" {
   depends_on = [aws_cloudwatch_log_group.app, aws_iam_role_policy.app]
 }
 
-# ---- Staff sign-in ------------------------------------------------------------------------------------------------
+# ---- Sign-in ------------------------------------------------------------------------------------------------------
 
-# The address SES sends the sign-in codes from is the AWS admin's. The setup stack makes it, which has AWS email that
-# address a link while the admin is still in the AWS console; SES sends nothing from it until someone opens that link.
-# Deleting the setup stack deletes it.
-#
-# The wait for that link. Cognito refuses to make a pool that would send from an unconfirmed address, so the pool waits
-# for a function that checks the sender every 10 seconds. One run lasts at most Lambda's 15 minutes, so the module runs
-# it three times in a row, about 43 minutes in all, inside Nuon's hour for a deploy. Each run returns at once when the
-# address is confirmed, as it usually is by now; the last one fails with a plain reason if it never is. It runs only on
-# the first deploy.
-resource "aws_cloudwatch_log_group" "sender_wait" {
-  name              = local.wait_logs
+# The user pool's two triggers, in a function of their own made from the app's own lambda.zip (its `trigger`). A
+# sign-up is confirmed at once with its email marked verified, and the code's email reads as a sign-in code. Both go
+# ahead only for an address the app counted a moment ago, which they read from the table, so nobody can sign up, or
+# be sent a code, past the app's caps by calling Cognito directly. A function of its own, because the app's function
+# needs the pool's id and the pool needs its triggers' function: one function would be a loop.
+resource "aws_cloudwatch_log_group" "triggers" {
+  name              = local.trigger_logs
   retention_in_days = 7
 }
 
-resource "aws_iam_role" "sender_wait" {
-  name                 = "${local.name}-sender-wait"
-  description          = "Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs"
+resource "aws_iam_role" "triggers" {
+  name                 = "${local.name}-triggers"
+  description          = "Shared notes sign-in triggers: read the table's sign-in counts, and write their own logs"
   permissions_boundary = aws_iam_policy.boundary.arn
   assume_role_policy = jsonencode({
     Version   = "2012-10-17"
@@ -175,61 +166,61 @@ resource "aws_iam_role" "sender_wait" {
   })
 }
 
-resource "aws_iam_role_policy" "sender_wait" {
-  name = "sender-wait"
-  role = aws_iam_role.sender_wait.id
+resource "aws_iam_role_policy" "triggers" {
+  name = "notes-triggers"
+  role = aws_iam_role.triggers.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.sender_wait.arn}:*" },
-      { Sid = "OwnSender", Effect = "Allow", Action = "ses:GetEmailIdentity", Resource = local.sender_arn },
+      { Sid = "OwnLogs", Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.triggers.arn}:*" },
+      { Sid = "ReadCounts", Effect = "Allow", Action = "dynamodb:Query", Resource = aws_dynamodb_table.notes.arn },
     ]
   })
 }
 
-resource "aws_lambda_function" "sender_wait" {
-  function_name    = "${local.name}-sender-wait"
-  description      = "Shared notes setup: waits until the sign-in sender is confirmed"
-  role             = aws_iam_role.sender_wait.arn
+resource "aws_lambda_function" "triggers" {
+  function_name    = "${local.name}-triggers"
+  description      = "Shared notes sign-in: the user pool's sign-up and email triggers"
+  role             = aws_iam_role.triggers.arn
   runtime          = "nodejs22.x"
   architectures    = ["arm64"]
-  handler          = "index.handler"
-  filename         = "${path.module}/sender-wait.zip"
-  source_code_hash = filebase64sha256("${path.module}/sender-wait.zip")
+  handler          = "index.trigger"
+  filename         = "${path.module}/lambda.zip"
+  source_code_hash = filebase64sha256("${path.module}/lambda.zip")
   memory_size      = 128
-  timeout          = 900
+  timeout          = 5 # Cognito waits 5 seconds for a trigger
 
   logging_config {
     log_format            = "JSON"
     application_log_level = "INFO"
     system_log_level      = "WARN"
-    log_group             = aws_cloudwatch_log_group.sender_wait.name
+    log_group             = aws_cloudwatch_log_group.triggers.name
   }
 
-  depends_on = [aws_cloudwatch_log_group.sender_wait, aws_iam_role_policy.sender_wait]
+  environment {
+    variables = {
+      TABLE_NAME = aws_dynamodb_table.notes.name
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.triggers, aws_iam_role_policy.triggers]
 }
 
-resource "aws_lambda_invocation" "sender_wait_1" {
-  function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = local.sender, last = false })
+# Cognito may run the triggers function, and only for this pool.
+resource "aws_lambda_permission" "cognito" {
+  statement_id  = "AllowUserPoolTriggers"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.triggers.function_name
+  principal     = "cognito-idp.amazonaws.com"
+  source_arn    = aws_cognito_user_pool.staff.arn
 }
 
-resource "aws_lambda_invocation" "sender_wait_2" {
-  function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = local.sender, last = false })
-  depends_on    = [aws_lambda_invocation.sender_wait_1]
-}
-
-resource "aws_lambda_invocation" "sender_wait_3" {
-  function_name = aws_lambda_function.sender_wait.function_name
-  input         = jsonencode({ identity = local.sender, last = true })
-  depends_on    = [aws_lambda_invocation.sender_wait_2]
-}
-
-# Who may sign in: a Cognito user pool on the Essentials plan, which choice-based sign-in needs. Staff sign in with a
-# code Cognito emails them (EMAIL_OTP). PASSWORD stays in the list, as Cognito's choice-based sign-in keeps it, but
-# nobody is given a password, and only an admin can reset one. Only an admin adds people: nobody signs themselves up.
-# Removing the install deletes the pool and everyone in it.
+# Who may sign in: anyone with the page's address. A Cognito user pool on the Essentials plan, which choice-based
+# sign-in needs. Cognito's own email sends the codes, with no SES setup: at most 50 a day for the account, from
+# no-reply@verificationemail.com. That email cannot send Cognito's sign-in codes (EMAIL_OTP), so the code is a reset's
+# (account recovery by verified email), which the app sets a password with that nobody keeps and signs in with at
+# once. So the emailed code is the only way in, as it would be with EMAIL_OTP. Removing the install deletes the pool
+# and everyone in it.
 resource "aws_cognito_user_pool" "staff" {
   name                     = "${local.name}-staff"
   user_pool_tier           = "ESSENTIALS"
@@ -246,35 +237,39 @@ resource "aws_cognito_user_pool" "staff" {
   }
 
   admin_create_user_config {
-    allow_admin_create_user_only = true
+    allow_admin_create_user_only = false
   }
 
   account_recovery_setting {
     recovery_mechanism {
-      name     = "admin_only"
+      name     = "verified_email"
       priority = 1
     }
   }
 
   sign_in_policy {
-    allowed_first_auth_factors = ["PASSWORD", "EMAIL_OTP"]
+    allowed_first_auth_factors = ["PASSWORD"]
   }
 
-  # Emailed codes need SES: Cognito's own sender cannot send them. Cognito sends through SES in this account, from the
-  # admin's confirmed address, and makes its own service-linked role in the account to do so. While the account is in
-  # SES's sandbox, SES sends only to confirmed addresses, until AWS gives the account production access.
   email_configuration {
-    email_sending_account = "DEVELOPER"
-    source_arn            = local.sender_arn
-    from_email_address    = "Shared notes <${var.admin_email}>"
+    email_sending_account = "COGNITO_DEFAULT"
   }
 
-  # Only once the AWS admin has opened the link AWS emailed them.
-  depends_on = [aws_lambda_invocation.sender_wait_3]
+  # The code's email, if the message trigger ever does not word it (the trigger's own words are the same).
+  verification_message_template {
+    default_email_option = "CONFIRM_WITH_CODE"
+    email_subject        = "Your Shared Notes sign-in code"
+    email_message        = "Your sign-in code: {####}. It works for 1 hour."
+  }
+
+  lambda_config {
+    pre_sign_up    = aws_lambda_function.triggers.arn
+    custom_message = aws_lambda_function.triggers.arn
+  }
 }
 
-# The notes page's own client of the pool. The function signs people in with it by emailed code (USER_AUTH) and renews
-# their access (REFRESH_TOKEN_AUTH); nothing else. It keeps no secret: there would be nowhere to keep one but the
+# The notes page's own client of the pool. The function signs people up, sends and checks their code, signs them in
+# (USER_AUTH, with the password the code set) and renews their access (REFRESH_TOKEN_AUTH); nothing else. It keeps no secret: there would be nowhere to keep one but the
 # function's settings. It answers an address with no sign-in as it answers a wrong one, revokes a refresh token on
 # sign-out, keeps a sign-in open 10 minutes for its code, and its access tokens last an hour.
 resource "aws_cognito_user_pool_client" "page" {
@@ -293,18 +288,6 @@ resource "aws_cognito_user_pool_client" "page" {
     access_token  = "minutes"
     id_token      = "minutes"
     refresh_token = "days"
-  }
-}
-
-# The AWS admin, made ahead with their address already confirmed, so they can sign in at once with an emailed code.
-# Cognito sends them no invitation and gives them no password.
-resource "aws_cognito_user" "admin" {
-  user_pool_id   = aws_cognito_user_pool.staff.id
-  username       = var.admin_email
-  message_action = "SUPPRESS"
-  attributes = {
-    email          = var.admin_email
-    email_verified = "true"
   }
 }
 
