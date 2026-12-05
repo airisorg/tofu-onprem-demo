@@ -9,7 +9,7 @@ const SCRIPT = readFileSync(new URL('./page/notes.js', import.meta.url), 'utf8')
 /** Tokens as the page keeps them after a sign-in, unexpired. */
 const SIGNED_IN = { access: 'sample-access-token', refresh: 'sample-refresh-token', expiresAt: Date.now() + 3_600_000 };
 
-function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, stored = { 'shared-notes:sign-in': JSON.stringify(SIGNED_IN) } }) {
+function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, stored = { 'shared-notes:sign-in': JSON.stringify(SIGNED_IN) }, clock = null }) {
   const docListeners = {};
   const winListeners = {};
 
@@ -152,6 +152,9 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     (() => { const f = new FakeEl('form', { 'data-form': 'code' }); f.append(new FakeEl('input', { name: 'code' }), new FakeEl('button', { type: 'submit' })); return f; })(),
     new FakeEl('p', { 'data-code-sent': '' }),
     new FakeEl('button', { 'data-restart': '' }),
+    new FakeEl('p', { 'data-again-note': '' }),
+    new FakeEl('button', { 'data-again': '' }),
+    (() => { const l = new FakeEl('section', { 'data-limit': '' }); l.hidden = true; l.append(new FakeEl('b', { 'data-reset-at': '' }), new FakeEl('span', { 'data-reset-in': '' })); return l; })(),
     new FakeEl('p', { 'data-error': 'signin' }),
     new FakeEl('p', { 'data-error': 'code' }),
     new FakeEl('p', { 'data-banner': '' }),
@@ -172,6 +175,7 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
   );
 
   const saved = [];
+  const tickers = []; // the page's every-second clock
   class SavedBlob extends Blob {
     constructor(parts, options) { super(parts, options); saved.push(this); }
   }
@@ -226,14 +230,17 @@ function domEnv({ notes, onFetch, answer, respond, hash = '', timers = {}, store
     performance: { now: () => 0 },
     setTimeout: timers.setTimeout ?? (() => 1),
     clearTimeout: () => {},
-    setInterval: timers.setInterval ?? (() => 1),
+    setInterval: timers.setInterval ?? ((fn, ms) => { if (ms === 1000) tickers.push(fn); return 1; }),
     URL,
     Blob: SavedBlob,
+    // A clock the test moves, when it gives one; toLocaleTimeString and toDateString keep the real Date's.
+    ...(clock ? { Date: class extends Date { constructor(...a) { super(...(a.length ? a : [clock.now])); } static now() { return clock.now; } } } : {}),
   });
 
   return {
     root,
     saved,
+    tickers,
     storage,
     location,
     history,
@@ -444,16 +451,22 @@ test('when the notes cannot be reached, the page says so and looks again, waitin
   assert.equal(env.root.querySelectorAll('li.note').length, 1);
 });
 
-test('the sign-in page asks for an email, then the code, and tells whoever is not added yet who adds people', () => {
+test('the sign-in page asks for an email, then the code, in few words, and says where the code comes from', () => {
   const page = readFileSync(new URL('./page/index.html', import.meta.url), 'utf8');
-  const hint = /<p class="hint">([^<]*)<\/p>/.exec(page)[1];
-  assert.match(hint, /Whoever set up Shared notes in your AWS account adds people in Amazon Cognito/, 'the AWS admin who opens the page first has no one else to ask');
+  const signin = page.slice(page.indexOf('<main class="signin"'), page.indexOf('</main>'));
+  assert.match(signin, /<h1>Sign in or create your account<\/h1>\s*<p>Enter your email\. We'll send you a code\.<\/p>/, 'the code is the sign-up too');
+  assert.match(signin, /<p class="hint">Codes come from no-reply@verificationemail\.com\.<\/p>/, "Cognito's own sender");
+  assert.match(signin, /<p class="hint">Everyone who signs in sees the same notes\.<\/p>/);
   assert.match(page, /<input name="email" type="email" autocomplete="email"/);
   assert.match(page, /<input name="code" inputmode="numeric" autocomplete="one-time-code"/);
-  // The old ways in are gone from the page: no team code field, no invite link.
-  for (const gone of ['type="password"', 'Team code', 'Invite', 'invite-link', '#join=', 'Secrets Manager']) assert.ok(!page.includes(gone), gone);
+  // Nobody adds people any more, and nothing says "password": the code is the only way in.
+  for (const gone of ['type="password"', 'Team code', 'Invite', 'invite-link', '#join=', 'Secrets Manager', 'adds people', 'Not added', 'Cognito', 'admin', 'nvite']) assert.ok(!signin.includes(gone), gone);
   const script = readFileSync(new URL('./page/notes.js', import.meta.url), 'utf8');
   for (const gone of ['/api/invite', '#join=', 'replaceState', 'team code']) assert.ok(!script.includes(gone), gone);
+  // Plain words: no dashes standing in for punctuation, in the page or in what the script says.
+  const steps = script.slice(script.indexOf('// Sign-in, step one'), script.indexOf('// ---- The tokens'));
+  for (const [name, text] of [['page', signin], ['script', steps]]) assert.ok(!/[—–]/.test(text), `${name} has a dash`);
+  assert.ok(!/password/i.test(signin + script.replace(/\/\/.*$/gm, '')), 'no "password" anywhere a person reads');
 });
 
 test('with no sign-in kept, the page asks for an email and sends nothing first', async () => {
@@ -464,16 +477,19 @@ test('with no sign-in kept, the page asks for an email and sends nothing first',
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false);
   assert.equal(env.root.querySelector('[data-form="signin"]').hidden, false);
   assert.equal(env.root.querySelector('[data-form="code"]').hidden, true);
+  assert.equal(env.root.querySelector('[data-limit]').hidden, true);
 });
 
-test('sign-in shows an error when empty, clears stale errors, and disables its button in flight', async () => {
+const answer = (status, data, headers = {}) => ({ ok: status < 300, status, headers: { get: (k) => headers[k] ?? '' }, json: async () => data });
+
+test('sign-in shows an error when empty, clears stale errors, and shows its button working in flight', async () => {
   const calls = [];
   let releasePost;
   const env = domEnv({
     notes: [],
     stored: {},
     respond: (path, init) => {
-      if (path === '/api/sign-in' && init?.method === 'POST') return new Promise((r) => { releasePost = () => r({ ok: false, status: 403, headers: { get: () => '' }, json: async () => ({ error: "That email can't sign in to these notes." }) }); });
+      if (path === '/api/sign-in' && init?.method === 'POST') return new Promise((r) => { releasePost = () => r(answer(400, { error: 'Enter an email like name@example.com.' })); });
       return undefined;
     },
     onFetch: (m, p) => calls.push(`${m} ${p}`),
@@ -492,18 +508,19 @@ test('sign-in shows an error when empty, clears stale errors, and disables its b
   assert.equal(errEl.textContent, 'Enter your email.');
   assert.ok(!calls.includes('POST /api/sign-in'));
 
-  // A sent email clears the stale error while in flight and disables the button until it is answered.
-  emailInput.value = 'sample.colleague@example.com';
+  // A sent email clears the stale error while in flight, and the button is disabled with its spinner until answered.
+  emailInput.value = 'sample.colleague@example';
   submitFn({ target: form, preventDefault: () => {} });
   assert.equal(errEl.hidden, true);
   assert.equal(errEl.textContent, '');
   assert.equal(submitBtn.disabled, true);
+  assert.equal(submitBtn.getAttribute('aria-busy'), 'true');
   releasePost();
   await settle();
   assert.equal(submitBtn.disabled, false);
-  assert.equal(errEl.hidden, false);
-  assert.match(errEl.textContent, /can't sign in/);
-  assert.equal(env.root.querySelector('[data-form="code"]').hidden, true, 'no code step for an address that gets no code');
+  assert.equal(submitBtn.getAttribute('aria-busy'), 'false');
+  assert.equal(errEl.textContent, 'Enter an email like name@example.com.');
+  assert.equal(env.root.querySelector('[data-form="code"]').hidden, true);
 });
 
 test('the code step: a wrong code says why and empties the field; the right one keeps the tokens and never the code', async () => {
@@ -514,11 +531,11 @@ test('the code step: a wrong code says why and empties the field; the right one 
     stored: {},
     onFetch: (m, p, b, init) => sent.push({ m, p, b, auth: init?.headers?.Authorization }),
     respond: (path) => {
-      if (path === '/api/sign-in') return { ok: true, status: 200, headers: { get: () => '' }, json: async () => ({ challenge: 'sample-challenge', to: 's***@e***' }) };
+      if (path === '/api/sign-in') return answer(200, { challenge: 'sample-challenge', to: 's***@e***', retryAt: new Date(Date.now() + 60_000).toISOString(), hours: 1 });
       if (path === '/api/session') {
         attempt += 1;
-        if (attempt === 1) return { ok: false, status: 401, headers: { get: () => '' }, json: async () => ({ error: "That code doesn't match. Check the newest email from Shared notes and try again." }) };
-        return { ok: true, status: 200, headers: { get: () => '' }, json: async () => ({ team: 'Example team', version: 'v2', features: { search: true }, tokens: { access: 'new-access', refresh: 'new-refresh', expiresIn: 3600 } }) };
+        if (attempt === 1) return answer(401, { error: "That code doesn't match. Check the newest email and try again.", reason: 'wrong' });
+        return answer(200, { team: 'Example team', version: 'v2', features: { search: true }, tokens: { access: 'new-access', refresh: 'new-refresh', expiresIn: 3600 } });
       }
       return undefined;
     },
@@ -532,16 +549,15 @@ test('the code step: a wrong code says why and empties the field; the right one 
   const code = env.root.querySelector('[data-form="code"]');
   assert.equal(code.hidden, false);
   assert.equal(email.hidden, true);
-  // The server answers the same whether or not a code went out, so the page says a code went out only if it could.
-  assert.equal(env.root.querySelector('[data-code-sent]').textContent, 'If s***@e*** can sign in, we emailed it a code. It works for a few minutes.');
+  assert.equal(env.root.querySelector('[data-code-sent]').textContent, 'We sent a code to s***@e***. It works for 1 hour.');
   code.code = code.querySelector('input');
-  code.code.value = '1111 2222';
+  code.code.value = '111 222';
   code.listeners.submit[0]({ target: code, preventDefault: () => {} });
   await settle();
-  assert.match(env.root.querySelector('[data-error="code"]').textContent, /doesn't match/);
+  assert.equal(env.root.querySelector('[data-error="code"]').textContent, "That code doesn't match. Check the newest email and try again.");
   assert.equal(code.code.value, '', 'the wrong code is not left in the field');
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false, 'still on the code step');
-  code.code.value = '12345678';
+  code.code.value = '123456';
   code.listeners.submit[0]({ target: code, preventDefault: () => {} });
   await settle();
   assert.equal(env.root.querySelector('[data-view="notes"]').hidden, false);
@@ -550,11 +566,160 @@ test('the code step: a wrong code says why and empties the field; the right one 
   assert.ok(kept.expiresAt > Date.now() + 3_500_000);
   assert.equal(code.code.value, '');
   const everything = JSON.stringify([...env.storage.values()]) + env.location.hash + JSON.stringify(env.history.calls);
-  for (const secret of ['12345678', '11112222', 'sample-challenge', 'sample.teammate@example.com']) assert.ok(!everything.includes(secret), secret);
+  for (const secret of ['123456', '111222', 'sample-challenge', 'sample.teammate@example.com']) assert.ok(!everything.includes(secret), secret);
   // The sign-in steps send no token; the notes requests after them send the new one.
   assert.deepEqual(sent.filter((x) => x.p === '/api/sign-in' || x.p === '/api/session').map((x) => [x.p, x.auth]), [['/api/sign-in', undefined], ['/api/session', undefined], ['/api/session', undefined]]);
-  assert.deepEqual(sent.find((x) => x.p === '/api/session').b, { challenge: 'sample-challenge', code: '11112222' }, 'the code goes without its spaces');
+  assert.deepEqual(sent.find((x) => x.p === '/api/session').b, { challenge: 'sample-challenge', code: '111222' }, 'the code goes without its spaces');
   assert.ok(sent.filter((x) => x.p.startsWith('/api/notes')).every((x) => x.auth === 'Bearer new-access'));
+});
+
+/** The code step, reached with `retryAt` seconds of gap, on a clock the test moves. */
+async function onCodeStep({ gap = 60, session } = {}) {
+  const clock = { now: Date.UTC(2026, 11, 5, 18, 0) };
+  const asks = [];
+  const env = domEnv({
+    notes: [],
+    stored: {},
+    clock,
+    respond: (path, init) => {
+      if (path === '/api/sign-in') {
+        asks.push(JSON.parse(init.body).email);
+        return answer(200, { challenge: `sample-challenge-${asks.length}`, to: 's***@e***', retryAt: new Date(clock.now + gap * 1000).toISOString(), hours: 1 });
+      }
+      if (path === '/api/session' && session) return session();
+      return undefined;
+    },
+  });
+  await settle();
+  const email = env.root.querySelector('[data-form="signin"]');
+  email.email = email.querySelector('input');
+  email.email.value = 'sample.teammate@example.com';
+  email.listeners.submit[0]({ target: email, preventDefault: () => {} });
+  await settle();
+  const tick = () => env.tickers.forEach((fn) => fn());
+  return { env, clock, asks, tick, note: env.root.querySelector('[data-again-note]'), again: env.root.querySelector('[data-again]') };
+}
+
+test('after a code, "Send a new code" waits out the gap with a live countdown, then comes back by itself and sends to the same address', async () => {
+  const { env, clock, asks, tick, note, again } = await onCodeStep();
+  assert.equal(env.tickers.length, 1, 'one clock, every second');
+  assert.equal(note.textContent, 'Code sent. You can ask for another in 1:00');
+  assert.equal(again.disabled, true);
+  clock.now += 18_000;
+  tick();
+  assert.equal(note.textContent, 'Code sent. You can ask for another in 0:42');
+  assert.equal(again.disabled, true);
+  clock.now += 41_500;
+  tick();
+  assert.equal(note.textContent, 'Code sent. You can ask for another in 0:01');
+  clock.now += 500;
+  tick();
+  assert.equal(again.disabled, false, 'it comes back by itself');
+  assert.equal(note.textContent, 'No email? Check spam, or send a new code.');
+  await again.listeners.click[0]();
+  await settle();
+  assert.deepEqual(asks, ['sample.teammate@example.com', 'sample.teammate@example.com']);
+  assert.equal(again.disabled, true, 'and waits again');
+  assert.equal(note.textContent, 'Code sent. You can ask for another in 1:00');
+});
+
+test('an expired code says so in one line, with "Send a new code" right there', async () => {
+  const { env, clock, asks } = await onCodeStep({ session: () => answer(401, { error: 'That code has expired.', reason: 'expired' }) });
+  clock.now += 61 * 60_000;
+  const code = env.root.querySelector('[data-form="code"]');
+  code.code = code.querySelector('input');
+  code.code.value = '123456';
+  code.listeners.submit[0]({ target: code, preventDefault: () => {} });
+  await settle();
+  const err = env.root.querySelector('[data-error="code"]');
+  assert.equal(err.textContent, 'That code has expired.');
+  const link = err.children.find((c) => c.tagName === 'BUTTON');
+  assert.equal(link.children.map((c) => c.textContent).join(''), 'Send a new code');
+  await link.listeners.click[0]();
+  await settle();
+  assert.equal(asks.length, 2, 'a new code, to the same address');
+  assert.equal(env.root.querySelector('[data-error="code"]').textContent, '');
+});
+
+test('when the day\'s sign-in emails are used up, the page says when they come back in this browser\'s time, counts down, then asks for an email again', async () => {
+  const clock = { now: Date.UTC(2026, 11, 5, 18, 0) };
+  const reset = Date.UTC(2026, 11, 6, 9, 0);
+  let usedUp = true;
+  const env = domEnv({
+    notes: [],
+    stored: {},
+    clock,
+    respond: (path) => (path === '/api/sign-in' && usedUp ? answer(429, { error: 'Sign-in emails are used up for today.', reason: 'used-up', resetAt: new Date(reset).toISOString() }, { 'Retry-After': '54000' }) : undefined),
+  });
+  await settle();
+  const email = env.root.querySelector('[data-form="signin"]');
+  email.email = email.querySelector('input');
+  email.email.value = 'sample.teammate@example.com';
+  email.listeners.submit[0]({ target: email, preventDefault: () => {} });
+  await settle();
+  const limit = env.root.querySelector('[data-limit]');
+  assert.equal(limit.hidden, false);
+  assert.equal(email.hidden, true);
+  assert.equal(env.root.querySelector('[data-error="signin"]').textContent, '', 'a calm state, not an error');
+  const at = new Date(reset).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const sameDay = new Date(reset).toDateString() === new Date(clock.now).toDateString();
+  assert.equal(env.root.querySelector('[data-reset-at]').textContent, sameDay ? at : `${at} tomorrow`);
+  assert.equal(env.root.querySelector('[data-reset-in]').textContent, 'in 15 h');
+  const tick = () => env.tickers.forEach((fn) => fn());
+  clock.now += 11 * 3600_000 + 48 * 60_000;
+  tick();
+  assert.equal(env.root.querySelector('[data-reset-in]').textContent, 'in 3 h 12 min');
+  clock.now = reset - 30_000;
+  tick();
+  assert.equal(env.root.querySelector('[data-reset-in]').textContent, 'in a minute');
+  // Signing out meanwhile, or a reload of the email step, still shows it.
+  clock.now = reset;
+  usedUp = false;
+  tick();
+  assert.equal(limit.hidden, true, 'at the reset the email step comes back by itself');
+  assert.equal(email.hidden, false);
+});
+
+test('asking again too soon from the email step counts down on its button\'s line, then lets it go', async () => {
+  const clock = { now: Date.UTC(2026, 11, 5, 18, 0) };
+  const env = domEnv({
+    notes: [],
+    stored: {},
+    clock,
+    respond: (path) => (path === '/api/sign-in' ? answer(429, { error: 'You can ask for another code in 42 seconds.', reason: 'wait', retryAt: new Date(clock.now + 42_000).toISOString() }, { 'Retry-After': '42' }) : undefined),
+  });
+  await settle();
+  const email = env.root.querySelector('[data-form="signin"]');
+  email.email = email.querySelector('input');
+  email.email.value = 'sample.teammate@example.com';
+  email.listeners.submit[0]({ target: email, preventDefault: () => {} });
+  await settle();
+  const err = env.root.querySelector('[data-error="signin"]');
+  const button = email.querySelector('button');
+  assert.equal(err.textContent, 'You can ask for another code in 0:42');
+  assert.equal(button.disabled, true);
+  clock.now += 42_000;
+  env.tickers.forEach((fn) => fn());
+  assert.equal(err.textContent, '');
+  assert.equal(button.disabled, false);
+});
+
+test('other failures are one plain line each: no connection, the server, too many tries', async () => {
+  for (const [respond, line] of [
+    [() => Promise.reject(new TypeError('Failed to fetch')), "Can't connect. Check your connection and try again."],
+    [() => answer(500, { error: 'Something went wrong on the server. Try again; if it keeps happening, tell your AWS admin.' }), 'Something went wrong. Try again.'],
+    [() => answer(429, { error: 'Too many tries for this email. Wait an hour, then ask for a new code.', reason: 'tries' }, { 'Retry-After': '3600' }), 'Too many tries for this email. Wait an hour, then ask for a new code.'],
+  ]) {
+    const env = domEnv({ notes: [], stored: {}, respond: (path) => (path === '/api/sign-in' ? respond() : undefined) });
+    await settle();
+    const email = env.root.querySelector('[data-form="signin"]');
+    email.email = email.querySelector('input');
+    email.email.value = 'sample.teammate@example.com';
+    email.listeners.submit[0]({ target: email, preventDefault: () => {} });
+    await settle();
+    assert.equal(env.root.querySelector('[data-error="signin"]').textContent, line);
+    assert.ok(!/Exception|Cognito|AWS/.test(line));
+  }
 });
 
 test('an expired access token is renewed once with the refresh token, and the request sent again', async () => {
@@ -588,7 +753,7 @@ test('a sign-in that cannot be renewed asks for the email again and forgets the 
   });
   await settle();
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false);
-  assert.equal(env.root.querySelector('[data-error="signin"]').textContent, 'Your sign-in has ended. Sign in again with your email.');
+  assert.equal(env.root.querySelector('[data-error="signin"]').textContent, 'Your sign-in ended. Sign in again.');
   assert.equal(env.storage.has('shared-notes:sign-in'), false);
 });
 

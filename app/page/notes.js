@@ -18,11 +18,14 @@
   const BUSY = 'The notes are busy. Try again in a moment.';
 
   const state = { notes: [], more: false, session: null, tokens: null, step: null, query: '', busy: new Set(), trace: [] };
+  // Sign-in's clocks, each a time in ms or 0: when this address may ask for another code (on the code step, and on the
+  // email step after a refusal), and when the day's sign-in emails come back.
+  const clocks = { again: 0, emailWait: 0, reset: 0 };
 
   // ---- Talking to the server ---------------------------------------------------------------------------------------
 
   class Problem extends Error {
-    constructor(status, message) { super(message); this.status = status; }
+    constructor(status, message, data = {}) { super(message); this.status = status; this.data = data ?? {}; }
   }
 
   // What each request does, in words, for the panel's list of recent requests.
@@ -78,11 +81,11 @@
       const data = await res.json().catch(() => null);
       if (res.status === 401 && signed) {
         forget();
-        showSignIn('Your sign-in has ended. Sign in again with your email.');
+        showSignIn('Your sign-in ended. Sign in again.');
       }
       // AWS answers 429 itself, without the app's words, when requests come faster than the API's throttle lets through.
       const busy = res.status === 429 || res.status === 503;
-      throw new Problem(res.status, data?.error ?? (busy ? BUSY : 'Something went wrong. Try again.'));
+      throw new Problem(res.status, data?.error ?? (busy ? BUSY : 'Something went wrong. Try again.'), data);
     }
   }
 
@@ -161,14 +164,23 @@
     for (const v of $$('[data-view]')) v.hidden = v.dataset.view !== view;
   }
 
-  // Sign-in, step one: the email form. Step two (showCode) is the code form, in the same view.
+  // Sign-in, step one: the email form. Step two (showCode) is the code form, and the day's emails used up (showLimit)
+  // a third, all in the same card.
+  function showStep(which) {
+    for (const [name, sel] of [['signin', '[data-form="signin"]'], ['code', '[data-form="code"]'], ['limit', '[data-limit]']]) {
+      const node = $(sel);
+      if (node) node.hidden = name !== which;
+    }
+  }
+
   function showSignIn(message = '') {
     state.session = null;
     const email = state.step?.email ?? '';
     state.step = null;
+    clocks.again = 0;
     show('signin');
-    $('[data-form="code"]').hidden = true;
-    $('[data-form="signin"]').hidden = false;
+    if (clocks.reset > Date.now()) return showLimit();
+    showStep('signin');
     const input = $('[data-form="signin"] input');
     if (email && !input.value) input.value = email;
     showError('signin', message);
@@ -176,22 +188,130 @@
     input.focus();
   }
 
-  function showCode(to) {
-    $('[data-form="signin"]').hidden = true;
+  function showCode(to, hours) {
+    showStep('code');
     const form = $('[data-form="code"]');
-    form.hidden = false;
-    // The server answers the same whether or not a code went out (Cognito does not say who is in the pool).
-    $('[data-code-sent]').textContent = to ? `If ${to} can sign in, we emailed it a code. It works for a few minutes.` : 'If that email can sign in, we emailed it a code.';
+    $('[data-code-sent]').textContent = `We sent a code to ${to}. It works for ${hours === 1 || !hours ? '1 hour' : `${hours} hours`}.`;
     showError('code', '');
     $('input', form).value = '';
     $('input', form).focus();
+    tick();
   }
 
-  function showError(which, message) {
+  // The day's sign-in emails are used up: when they come back, in this browser's own time, counting down. At zero the
+  // email step comes back by itself.
+  function showLimit() {
+    show('signin');
+    showStep('limit');
+    tick();
+  }
+
+  // One line under a field. It keeps its height empty, so nothing moves when a message appears. `action` adds a
+  // button after the words: [label, what it does].
+  function showError(which, message, action = null) {
     const err = $(`[data-error="${which}"]`);
     if (!err) return;
     err.textContent = message;
     err.hidden = !message;
+    if (message && action) {
+      const button = el('button', { type: 'button', class: 'link' }, action[0]);
+      button.addEventListener('click', action[1]);
+      err.append(' ', button);
+    }
+  }
+
+  // ---- Sign-in's clocks ---------------------------------------------------------------------------------------------
+
+  const pad = (n) => String(n).padStart(2, '0');
+  /** Seconds left as m:ss, such as 0:42. */
+  const minSec = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+  /** Time left in words, such as "in 3 h 12 min". */
+  function inWords(ms) {
+    const min = Math.max(0, Math.ceil(ms / 60_000));
+    if (min <= 1) return 'in a minute';
+    if (min < 60) return `in ${min} min`;
+    return `in ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+  }
+  /** A moment in this browser's own time zone: its time, and "tomorrow" when it is not today here. */
+  function localTime(at) {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? time : `${time} tomorrow`;
+  }
+
+  // Every second, each clock that is running: the countdowns, and buttons that come back when theirs ends.
+  function tick() {
+    const now = Date.now();
+    const note = $('[data-again-note]');
+    const again = $('[data-again]');
+    if (note && again) {
+      const waiting = clocks.again > now;
+      note.textContent = waiting ? `Code sent. You can ask for another in ${minSec(clocks.again - now)}` : 'No email? Check spam, or send a new code.';
+      again.disabled = waiting || state.busy.has('again');
+    }
+    const send = $('[data-form="signin"] button');
+    if (clocks.emailWait) {
+      if (clocks.emailWait > now) {
+        showError('signin', `You can ask for another code in ${minSec(clocks.emailWait - now)}`);
+        if (send) send.disabled = true;
+      } else {
+        clocks.emailWait = 0;
+        showError('signin', '');
+        if (send) send.disabled = false;
+      }
+    }
+    const limit = $('[data-limit]');
+    if (clocks.reset && limit && !limit.hidden) {
+      if (clocks.reset > now) {
+        $('[data-reset-at]').textContent = localTime(clocks.reset);
+        $('[data-reset-in]').textContent = inWords(clocks.reset - now);
+      } else {
+        clocks.reset = 0;
+        showSignIn();
+      }
+    } else if (clocks.reset && clocks.reset <= now) {
+      clocks.reset = 0;
+    }
+  }
+
+  // A refusal of a code request, said where the person is: the day's emails used up, a wait, or one plain line.
+  function codeRefused(err, where) {
+    const d = err.data ?? {};
+    if (d.reason === 'used-up' && Date.parse(d.resetAt) > Date.now()) {
+      clocks.reset = Date.parse(d.resetAt);
+      showLimit();
+      return;
+    }
+    if (d.reason === 'wait' && Date.parse(d.retryAt) > Date.now()) {
+      if (where === 'code') clocks.again = Date.parse(d.retryAt);
+      else clocks.emailWait = Date.parse(d.retryAt);
+      tick();
+      return;
+    }
+    if (d.reason === 'address-day' && d.resetAt) {
+      showError(where, `This email has had its codes for today. Ask again at ${localTime(Date.parse(d.resetAt))}.`);
+      return;
+    }
+    showError(where, plain(err));
+  }
+
+  // What the sign-in steps say for a failure that is not the person's to fix: one short line.
+  function plain(err) {
+    if (err.status === 0) return "Can't connect. Check your connection and try again.";
+    if (err.status >= 500 && err.status !== 503) return 'Something went wrong. Try again.';
+    return err.message;
+  }
+
+  // A button that is working: disabled, with a spinner inside it (aria-busy), until `work` is done.
+  async function pending(button, work) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try {
+      return await work();
+    } finally {
+      button.setAttribute('aria-busy', 'false');
+      button.disabled = false;
+    }
   }
 
   // ---- The tokens ---------------------------------------------------------------------------------------------------
@@ -521,19 +641,24 @@
     }
   }
 
-  // Step one: Cognito emails a code to the address, if it may sign in.
-  async function sendCode(email) {
-    showError('signin', '');
-    const btn = $('[data-form="signin"] button');
-    btn.disabled = true;
+  // Step one: Cognito emails the address a code. Asking again from the code step sends a new one to the same address.
+  async function sendCode(email, { from = 'signin' } = {}) {
+    const button = from === 'code' ? $('[data-again]') : $('[data-form="signin"] button');
+    showError(from, '');
+    if (from === 'code') state.busy.add('again');
     try {
-      const { challenge, to } = await api('POST', '/api/sign-in', { email });
-      state.step = { challenge, email };
-      showCode(to || email);
+      await pending(button, async () => {
+        const { challenge, to, retryAt, hours } = await api('POST', '/api/sign-in', { email });
+        state.step = { challenge, email };
+        clocks.again = Date.parse(retryAt) || 0;
+        clocks.emailWait = 0;
+        showCode(to || email, hours);
+      });
     } catch (err) {
-      showError('signin', err.message);
+      codeRefused(err, from);
     } finally {
-      btn.disabled = false;
+      state.busy.delete('again');
+      tick();
     }
   }
 
@@ -541,19 +666,20 @@
   async function enterCode(code) {
     showError('code', '');
     const form = $('[data-form="code"]');
-    const btn = $('button[type="submit"]', form);
-    btn.disabled = true;
     try {
-      const { tokens, ...session } = await api('POST', '/api/session', { challenge: state.step?.challenge ?? '', code });
-      keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000 });
-      state.step = null;
-      state.session = session;
-      await showNotes();
+      await pending($('button[type="submit"]', form), async () => {
+        const { tokens, ...session } = await api('POST', '/api/session', { challenge: state.step?.challenge ?? '', code });
+        keep({ access: tokens.access, refresh: tokens.refresh, expiresAt: Date.now() + tokens.expiresIn * 1000 });
+        state.step = null;
+        clocks.again = 0;
+        state.session = session;
+        await showNotes();
+      });
     } catch (err) {
-      showError('code', err.message);
+      if (err.data?.reason === 'expired') showError('code', err.message, ['Send a new code', () => sendCode(state.step?.email ?? '', { from: 'code' })]);
+      else codeRefused(err, 'code');
     } finally {
       $('input', form).value = '';
-      btn.disabled = false;
     }
   }
 
@@ -573,13 +699,15 @@
     e.preventDefault();
     const code = e.target.code.value.replace(/\s+/g, '');
     if (!code) {
-      showError('code', 'Enter the code from the email.');
+      showError('code', 'Enter the 6-digit code from the email.');
       e.target.code.focus?.();
       return;
     }
     enterCode(code);
   });
   $('[data-restart]').addEventListener('click', () => showSignIn());
+  $('[data-again]')?.addEventListener('click', () => { if (state.step?.email) sendCode(state.step.email, { from: 'code' }); });
+  setInterval(tick, 1000);
 
   $('[data-form="compose"]').addEventListener('submit', (e) => {
     e.preventDefault();
