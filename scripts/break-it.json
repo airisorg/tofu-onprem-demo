@@ -852,8 +852,8 @@
   {
     "name": "the README's typical month drifts from the sums",
     "file": "README.md",
-    "from": "about $2.10 (half",
-    "to": "about $2.00 (half"
+    "from": "about $1.71 (half",
+    "to": "about $1.61 (half"
   },
   {
     "name": "the page's daily cap on sign-in emails is skipped",
@@ -1057,14 +1057,14 @@
   {
     "name": "the page does not check when the window comes back into focus",
     "file": "app/page/notes.js",
-    "from": "  window.addEventListener('focus', check);\n",
+    "from": "  window.addEventListener('focus', wake);\n",
     "to": ""
   },
   {
     "name": "a busy check is followed by another 3 seconds later, however busy",
     "file": "app/page/notes.js",
-    "from": "live.skip = live.backoff;",
-    "to": "live.skip = 0;"
+    "from": "live.waitUntil = live.askedAt + CHECK_MS * (1 + live.backoff);",
+    "to": "live.waitUntil = 0;"
   },
   {
     "name": "the page checks every 30 seconds, not 3",
@@ -1119,5 +1119,150 @@
     "file": "deploy/cost.mjs",
     "from": "export const CHECK_SECONDS = 3;",
     "to": "export const CHECK_SECONDS = 5;"
+  },
+  {
+    "name": "sham: a comment on the checks' pace (harmless)",
+    "file": "app/page/notes.js",
+    "from": "// or focus in the last QUIET_MS), QUIET_CHECK_MS after a quiet minute, AWAY_CHECK_MS after AWAY_MS.",
+    "to": "// or focus within the last QUIET_MS), QUIET_CHECK_MS after a quiet minute, AWAY_CHECK_MS after AWAY_MS.",
+    "harmless": true
+  },
+  {
+    "name": "the checks never slow down while nobody uses the page",
+    "file": "app/page/notes.js",
+    "from": "return quiet < QUIET_MS ? CHECK_MS : quiet < AWAY_MS ? QUIET_CHECK_MS : AWAY_CHECK_MS;",
+    "to": "return CHECK_MS;"
+  },
+  {
+    "name": "the checks never slow to 30 seconds after 5 quiet minutes",
+    "file": "app/page/notes.js",
+    "from": "quiet < AWAY_MS ? QUIET_CHECK_MS : AWAY_CHECK_MS",
+    "to": "QUIET_CHECK_MS"
+  },
+  {
+    "name": "the quiet minute is 5 minutes",
+    "file": "app/page/notes.js",
+    "from": "const QUIET_MS = 60_000;",
+    "to": "const QUIET_MS = 300_000;"
+  },
+  {
+    "name": "a quiet page checks every 20 seconds, not 10",
+    "file": "app/page/notes.js",
+    "from": "const QUIET_CHECK_MS = 10_000;",
+    "to": "const QUIET_CHECK_MS = 20_000;"
+  },
+  {
+    "name": "an away page checks every minute, not every 30 seconds",
+    "file": "app/page/notes.js",
+    "from": "const AWAY_CHECK_MS = 30_000;",
+    "to": "const AWAY_CHECK_MS = 60_000;"
+  },
+  {
+    "name": "activity does not bring the checks back to 3 seconds",
+    "file": "app/page/notes.js",
+    "from": "    live.activeAt = now;\n    if (slowed) check();",
+    "to": "    if (slowed) check();"
+  },
+  {
+    "name": "coming back after a quiet while does not check at once",
+    "file": "app/page/notes.js",
+    "from": "    if (slowed) check();\n",
+    "to": ""
+  },
+  {
+    "name": "every click and key checks at once, even at 3 seconds already",
+    "file": "app/page/notes.js",
+    "from": "    if (slowed) check();\n",
+    "to": "    check();\n"
+  },
+  {
+    "name": "focus or the tab coming back into view does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "  function wake() {\n    live.activeAt = Date.now();\n",
+    "to": "  function wake() {\n"
+  },
+  {
+    "name": "typing does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "['pointerdown', 'keydown', 'input', 'wheel', 'scroll']",
+    "to": "['pointerdown', 'input', 'wheel', 'scroll']"
+  },
+  {
+    "name": "a click does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "['pointerdown', 'keydown', 'input', 'wheel', 'scroll']",
+    "to": "['keydown', 'input', 'wheel', 'scroll']"
+  },
+  {
+    "name": "input does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "['pointerdown', 'keydown', 'input', 'wheel', 'scroll']",
+    "to": "['pointerdown', 'keydown', 'wheel', 'scroll']"
+  },
+  {
+    "name": "scrolling does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "['pointerdown', 'keydown', 'input', 'wheel', 'scroll']",
+    "to": "['pointerdown', 'keydown', 'input', 'wheel']"
+  },
+  {
+    "name": "the mouse wheel does not count as activity",
+    "file": "app/page/notes.js",
+    "from": "['pointerdown', 'keydown', 'input', 'wheel', 'scroll']",
+    "to": "['pointerdown', 'keydown', 'input', 'scroll']"
+  },
+  {
+    "name": "the page's clock no longer checks for changes",
+    "file": "app/page/notes.js",
+    "from": "    pulse();\n    const now = Date.now();",
+    "to": "    const now = Date.now();"
+  },
+  {
+    "name": "a check is due two seconds early",
+    "file": "app/page/notes.js",
+    "from": "const soon = now + PULSE_MS / 2;",
+    "to": "const soon = now + PULSE_MS * 2;"
+  },
+  {
+    "name": "the first check comes a second after the notes load, not 3",
+    "file": "app/page/notes.js",
+    "from": "const writes = live.writes;\n    live.askedAt = Date.now();\n",
+    "to": "const writes = live.writes;\n"
+  },
+  {
+    "name": "a check does not note when it asked, so the next comes a second later",
+    "file": "app/page/notes.js",
+    "from": "live.checking = true;\n    live.askedAt = Date.now();",
+    "to": "live.checking = true;"
+  },
+  {
+    "name": "a busy wait ends at once on the next tick, however long it was",
+    "file": "app/page/notes.js",
+    "from": "if (soon >= live.waitUntil && ",
+    "to": "if ("
+  },
+  {
+    "name": "the README counts quiet checks at another pace than the page's",
+    "file": "deploy/cost.mjs",
+    "from": "export const QUIET_CHECK_SECONDS = 10;",
+    "to": "export const QUIET_CHECK_SECONDS = 15;"
+  },
+  {
+    "name": "the README counts away checks at another pace than the page's",
+    "file": "deploy/cost.mjs",
+    "from": "export const AWAY_CHECK_SECONDS = 30;",
+    "to": "export const AWAY_CHECK_SECONDS = 20;"
+  },
+  {
+    "name": "the typical day counts more active hours than the README says",
+    "file": "deploy/cost.mjs",
+    "from": "export const IN_VIEW = Object.freeze({ active: 1, quiet: 1, away: 2 });",
+    "to": "export const IN_VIEW = Object.freeze({ active: 2, quiet: 1, away: 1 });"
+  },
+  {
+    "name": "the tabs that fit the throttle are counted against all of it, not half",
+    "file": "deploy/cost.mjs",
+    "from": "export const tabsThatFit = (rate, pace, share = 0.5)",
+    "to": "export const tabsThatFit = (rate, pace, share = 1)"
   }
 ]
