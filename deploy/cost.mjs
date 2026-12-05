@@ -6,8 +6,8 @@
 //   npm run cost     prints a typical month and the most a month can cost, line by line
 //
 // The module makes an API Gateway HTTP API in front of the function, whose stage throttle caps requests a second; the
-// function; a DynamoDB table; and a Cognito user pool that emails each sign-in code through SES. Nuon's setup stack adds
-// an installer machine and its network, always on.
+// function; a DynamoDB table; and a Cognito user pool that emails each sign-in code with Cognito's own email, which
+// costs nothing. Nuon's setup stack adds an installer machine and its network, always on.
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -21,14 +21,10 @@ export const MAX_RATE = 10;
 /** The function's size and longest run, which bound what each request can cost. */
 export const MEMORY_MB = 256;
 export const TIMEOUT_SECONDS = 10;
-/** Staff sign-in: minutes a sign-in stays open for its code, minutes an access token lasts, days a sign-in renews. */
+/** Sign-in: minutes a sign-in stays open (the app client's), minutes an access token lasts, days a sign-in renews. */
 export const SIGN_IN_MINUTES = 10;
 export const ACCESS_MINUTES = 60;
 export const REFRESH_DAYS = 30;
-/** The first deploy's wait for the AWS admin's link: runs of the wait function, each of at most its timeout. */
-export const SENDER_WAIT_RUNS = 3;
-export const SENDER_WAIT_SECONDS = 900;
-export const SENDER_WAIT_MB = 128;
 
 const { limits } = createRequire(import.meta.url)('../app/server.js');
 
@@ -50,10 +46,6 @@ const PRICES = Object.freeze({
   // pools in the account may use them. Read 2026-11-29 from aws.amazon.com/cognito/pricing.
   cognitoPerActiveUser: 0.015,
   cognitoFreeActiveUsers: 10_000,
-  // SES, for each email: an account new to SES since 2026-07-21 starts on its Essentials plan, $0.16 per 1,000 for the
-  // first 10 million a month (its plan without extras, "a la carte", is $0.10). The same in every Region. Read
-  // 2026-11-29 from aws.amazon.com/ses/pricing.
-  sesPerThousandEmails: 0.16,
   logsPerGbWritten: 0.5,
   // Data sent from the Region to the internet, by the GB a month: [up to, price]. Lambda bills its answers at these
   // rates. Read 2026-11-28 from AWS's price list for data transfer. Every account's first 100 GB a month across AWS
@@ -69,8 +61,9 @@ const HOURS = 730; // AWS's month
 const SECONDS = HOURS * 3600;
 const GB = 1e9; // decimal, which errs on the high side
 const LOG_BYTES = 400; // one request's log line with Lambda's JSON wrapper and CloudWatch's per-line overhead, at most
-const DAYS_TOUCHED = Math.ceil(HOURS / 24) + 1; // a month of 730 hours touches at most 32 UTC days, each with its own codes
-const CODE_ITEM_BYTES = 200; // one address's count of today's codes in the table, with DynamoDB's own 100 bytes
+const DAYS_TOUCHED = Math.ceil(HOURS / 24) + 1; // a month of 730 hours touches at most 32 email days, each with its own codes
+const CODE_ITEM_BYTES = 200; // one address's count of the day's codes in the table, with DynamoDB's own 100 bytes
+const WRITES_PER_CODE = 5; // the address's count (up to 2 tries), its gap, and the page's count (up to 2 tries)
 const cents = (usd) => Math.round(usd * 100) / 100;
 
 // What the app sends to the internet. An answer that carries no note is at most the page (GET /, always compressed)
@@ -122,21 +115,9 @@ function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
  */
 const TYPICAL = Object.freeze({ people: 20, requestsPerPersonDay: 100, workdays: 21, readUnitsPerRequest: 3, secondsPerRequest: 0.03, notesPerPersonDay: 5, storedGb: 0.01, bytesPerRequest: 24_000, codesPerPersonMonth: 2 });
 
-/**
- * The first deploy's wait for the link AWS emails the AWS admin (sender_wait_1 to _3 in the module). It runs only then,
- * so a typical month has none of it: at most SENDER_WAIT_RUNS runs, each a request of at most SENDER_WAIT_SECONDS.
- */
-export function setupWait(p = PRICES) {
-  const seconds = SENDER_WAIT_RUNS * SENDER_WAIT_SECONDS;
-  return { seconds, runs: SENDER_WAIT_RUNS, usd: SENDER_WAIT_RUNS / 1e6 * p.lambdaPerMillionRequests + seconds * (SENDER_WAIT_MB / 1024) * p.lambdaPerGbSecond };
-}
-
-/** The sign-in lines of a month: Cognito's active users and the codes it emails through SES. */
+/** The sign-in line of a month: Cognito's active users. Its own email sends the codes, at no charge. */
 function signInLines(p, t) {
-  return [
-    { part: 'cognito', usd: t.people * p.cognitoPerActiveUser, people: t.people },
-    { part: 'email', usd: t.people * t.codesPerPersonMonth / 1000 * p.sesPerThousandEmails, emails: t.people * t.codesPerPersonMonth },
-  ];
+  return [{ part: 'cognito', usd: t.people * p.cognitoPerActiveUser, people: t.people }];
 }
 
 /**
@@ -145,8 +126,8 @@ function signInLines(p, t) {
  */
 export function typicalMonth(p = PRICES, t = TYPICAL) {
   const requests = t.people * t.requestsPerPersonDay * t.workdays;
-  // Each code also counts once in the table.
-  const writes = t.people * t.notesPerPersonDay * t.workdays + t.people * t.codesPerPersonMonth;
+  // Each code also writes its counts in the table.
+  const writes = t.people * t.notesPerPersonDay * t.workdays + t.people * t.codesPerPersonMonth * WRITES_PER_CODE;
   return [
     ...signInLines(p, t),
     { part: 'lambda', usd: requests / 1e6 * p.lambdaPerMillionRequests + requests * t.secondsPerRequest * (MEMORY_MB / 1024) * p.lambdaPerGbSecond, requests },
@@ -174,16 +155,17 @@ export const unthrottled = (atOnce) => ({ perSecond: Math.min(10 * atOnce, API_A
  * time, each for one instance's whole time and each sending the most an answer can; when API Gateway takes and bills
  * `apiPerSecond` a second, each as the largest request it takes (API_STEPS_PER_REQUEST); and the table at its read and
  * write limits all month, holding as many notes as the app keeps (MAX_NOTES), each as long as it can be.
- * Sign-in: every one of `people` active, each sent every code an address may have each day (CODES_PER_DAY): nobody
- * else can be sent one, since only an admin adds people; and one setup's wait for the AWS admin's link (setupWait),
- * since the month may be the one the install is set up in.
+ * Sign-in: every one of `people` already in the pool active, and as many new people as the page's emails can sign up:
+ * it sends at most EMAILS_PER_DAY a day, whoever asks, and the pool's triggers refuse a sign-up the app did not count.
+ * The emails themselves cost nothing.
  * Not counted: requests over the cap or the throttle, which AWS turns away, and the answers AWS sends itself (to
  * those, and to requests the function cannot take), with their TLS handshakes.
  */
 export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES, { people = TYPICAL.people } = {}) {
   const requests = perSecond * SECONDS;
-  const filledGb = (limits.MAX_NOTES * ITEM_BYTES + people * CODE_ITEM_BYTES) / GB;
-  const emails = people * limits.CODES_PER_DAY * DAYS_TOUCHED;
+  const emails = limits.EMAILS_PER_DAY * DAYS_TOUCHED;
+  const active = people + emails;
+  const filledGb = (limits.MAX_NOTES * ITEM_BYTES + active * CODE_ITEM_BYTES) / GB;
   const answersGb = requests * (ANSWER_BYTES + TLS_BYTES) * PACKET_OVERHEAD / GB;
   const notesGb = (MAX_READS * READ_UNIT_BYTES + MAX_WRITES * WRITE_UNIT_BYTES) * JSON_GROWTH * PACKET_OVERHEAD * SECONDS / GB;
   const parts = {
@@ -193,14 +175,12 @@ export function mostPerMonth({ perSecond, atOnce, apiPerSecond = 0 }, p = PRICES
     logs: requests * LOG_BYTES / GB * p.logsPerGbWritten,
     dynamoRequests: MAX_READS * SECONDS / 1e6 * p.dynamoPerMillionReads + MAX_WRITES * SECONDS / 1e6 * p.dynamoPerMillionWrites,
     storage: filledGb * (p.dynamoPerGbMonth + p.backupPerGbMonth),
-    cognito: people * p.cognitoPerActiveUser,
-    email: emails / 1000 * p.sesPerThousandEmails,
-    setupWait: setupWait(p).usd,
+    cognito: active * p.cognitoPerActiveUser,
     dataOut: dataOutUsd(answersGb + notesGb, p.dataOutTiers),
   };
   // Each part to the cent, as the typical month's lines are, so a line and its part of the ceiling read the same.
   const rounded = Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, cents(v)]));
-  return { parts: rounded, filledGb, dataOutGb: answersGb + notesGb, emails, people, total: cents(Object.values(parts).reduce((a, b) => a + b, 0)) };
+  return { parts: rounded, filledGb, dataOutGb: answersGb + notesGb, emails, people, active, total: cents(Object.values(parts).reduce((a, b) => a + b, 0)) };
 }
 
 /** Nuon's installer, its network exit and that exit's public address, always on. */
@@ -217,8 +197,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(`A typical month (team of ${TYPICAL.people}), prices for ${PRICES.region} read ${PRICES.read}:`);
   for (const l of typical) console.log(`  ${l.part.padEnd(10)} $${l.usd.toFixed(2)}`);
   console.log(`  total      $${cents(typical.reduce((a, l) => a + l.usd, 0)).toFixed(2)}`);
-  const wait = setupWait();
-  console.log(`The first deploy adds, once, its wait for the AWS admin's link: at most $${wait.usd.toFixed(4)} (${wait.seconds / 60} minutes in ${wait.runs} runs)`);
   console.log('Nuon adds, always on:', nuonFixed());
   for (const [what, bound] of [
     [`the throttle at ${DEFAULT_RATE} requests a second`, throttled(DEFAULT_RATE)],
@@ -226,7 +204,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     ['no throttle, 1,000 at once', unthrottled(1000)],
   ]) {
     const most = mostPerMonth(bound);
-    console.log(`The most a month can cost, ${what}, ${most.people} people: $${most.total.toFixed(2)}`);
+    console.log(`The most a month can cost, ${what}, ${most.people} people and ${most.emails} more signed up: $${most.total.toFixed(2)}`);
     for (const [k, v] of Object.entries(most.parts)) console.log(`  ${k.padEnd(15)} $${v.toFixed(2)}`);
   }
 }

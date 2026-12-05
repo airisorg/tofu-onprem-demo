@@ -15,8 +15,8 @@ npm start
 ```
 
 You need Node.js 22 or newer. You don't need an AWS account or `npm install`, because the app has no dependencies.
-Open the address it prints and sign in as `you@example.com`: the sign-in code is printed in the terminal, where
-Cognito would email it. Your notes are kept in memory until you stop it.
+Open the address it prints and sign in with any email: the sign-in code is printed in the terminal, where Cognito
+would email it. Your notes are kept in memory until you stop it.
 
 The page can write, edit, pin, search and delete notes. **Export** saves every note as one Markdown file. The
 **Running in your AWS account** panel shows the account, Region and table the notes live in, and how long each
@@ -27,8 +27,8 @@ request took.
 | Folder | What it holds |
 |---|---|
 | `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), which `bundle.mjs` inlines into the one file Lambda runs; a local server with an in-memory store (`local.mjs`); and tests |
-| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the setup stack's own part (`cloudformation/`: the sign-in sender), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
-| `deploy/build.mjs` | Builds the two zips the module deploys: the app, and the first deploy's wait for the sign-in sender (`sender-wait.js`) |
+| `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
+| `deploy/build.mjs` | Builds the zip the module deploys, which runs as the app and as the user pool's triggers |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
 | `scripts/` | `break-it`: breaks each safety rule on purpose and checks that a test fails |
 
@@ -94,24 +94,25 @@ machine there, which builds the module in `deploy/nuon/terraform`:
 - the app (Lambda), its role and its log group;
 - its web address, an API Gateway HTTP API: the API, its link to the function, one route for every request, the stage
   that holds the throttle on requests, and the one permission that lets that API, and nothing else, call the function;
-- who may sign in: a Cognito user pool, the notes page's client of it, and the AWS admin as its first person;
-- a setup-only function, its role and its log group, which waits for the AWS admin to confirm the address the sign-in
-  codes come from;
+- sign-in: a Cognito user pool, the notes page's client of it, and the pool's triggers (a second function from the
+  same zip, its role and its log group);
 - the permissions boundary of the module's two roles.
 
-The customer chooses two settings in Nuon's installer: their work email, and the team name. Requests a second
-(`max_concurrent_requests`) stays at the module's default, 3.
+The customer chooses one setting in Nuon's installer: the team name. Requests a second (`max_concurrent_requests`)
+stays at the module's default, 3.
 
-**The sign-in email.** Cognito sends each sign-in code through SES in the customer's account, from the AWS admin's
-address. SES sends from an address only once its owner opens the link AWS emails it, so the setup stack makes that
-address an SES sender (`deploy/nuon/cloudformation/sign-in-sender.json`, a nested stack in `stack.toml`): AWS emails the
-link while the AWS admin is still in the AWS console, minutes before the module runs. Deleting the setup stack deletes
-the sender. Cognito will not make a pool that sends from an unconfirmed address, so the first deploy still checks for
-that link: a setup-only function checks every 10 seconds, three runs of up to 15 minutes in a row, and then stops the
-deploy with a plain reason. Open the email from AWS, then deploy again. While the account is in SES's sandbox, codes reach only confirmed addresses, until AWS gives the
-account production access. In production, send from a domain identity with Easy DKIM records in the customer's DNS: a
-live install's codes were quarantined, because the address's domain published DMARC `p=quarantine` and SES signed as
-amazonses.com.
+**Sign-in.** Anyone with the notes page's address signs in with their email: the code Cognito emails them is their
+sign-up too, and everyone signed in sees and edits the same notes. Cognito sends the codes with its own email, from
+no-reply@verificationemail.com, so the install needs no SES setup and nobody confirms an address first. That email
+sends at most 50 a day for the AWS account, starting again at 09:00 UTC. The page sends at most 45 a day and one a
+minute to each address, and says when sign-in emails come back once they run out. People already signed in keep
+working.
+
+Cognito's own email cannot send Cognito's sign-in codes (`EMAIL_OTP` needs SES), but it can send a password reset's.
+So that is the code: the app sets a password with it that nobody keeps and signs in with it at once, and the pool's
+message trigger words the email as a sign-in code. The emailed code stays the only way in. The pool's triggers go
+ahead only for an address the app counted a moment ago, so calling Cognito directly cannot sign anyone up or send a
+code past the app's caps.
 
 ## Cost
 
@@ -120,10 +121,10 @@ Prices for US East (Ohio), read 2026-11-27; API Gateway's, $1.00 per million req
 
 | | A month |
 |---|---|
-| A team of 20, about 100 requests a person each workday | about $0.49 (mostly Cognito and data out) |
-| The most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, the table full at 5,000 notes, and 20 people sent every code they may have | $562.48 |
-| The same with no throttle (`max_concurrent_requests = 0`), in a new AWS account (10 Lambda functions at once) | $526,442.26 |
-| The same with no throttle, once AWS lets the account run 1,000 at once | $578,089.15 |
+| A team of 20, about 100 requests a person each workday | about $0.48 (mostly Cognito and data out) |
+| The most it can cost with the throttle at 3 requests a second: every part used non-stop at its limit, every request as large as API Gateway takes and every answer as large as the app sends, the table full at 5,000 notes, 20 people active and 45 more signed up every day | $584.55 |
+| The same with no throttle (`max_concurrent_requests = 0`), in a new AWS account (10 Lambda functions at once) | $526,512.98 |
+| The same with no throttle, once AWS lets the account run 1,000 at once | $580,895.40 |
 | Nuon adds, always on: installer machine, network exit, its public address | $63.95 |
 
 The API in front of the function lets 3 requests a second through and answers the rest itself with 429 Too Many
@@ -133,8 +134,7 @@ whole 10 seconds, so up to 30 may run at once, and the ceiling counts that. API 
 and takes one of up to 10 MB, so the ceiling counts every request as 20; a typical request is a few KB and counts once.
 With 0 there is no throttle: API Gateway takes, and bills, up to its own limit for the account (10,000 requests a
 second), which is why the two ceilings without it are so much higher. The table is also capped, at 25 reads and 5
-writes a second, and a team keeps at most 5,000 notes. The first deploy's wait for the AWS admin's link adds less than a
-cent, once.
+writes a second, and a team keeps at most 5,000 notes. Sign-in emails cost nothing.
 
 Not counted: requests over the throttle, which AWS turns away, and the answers AWS itself sends, with their
 connections' TLS handshakes; AWS does not say whether it bills those bytes.
@@ -145,17 +145,17 @@ that cannot run away.
 
 ## Safety
 
-- **Sign-in:** staff sign in with a code Cognito emails them. Only an admin adds people to the user pool; nobody signs
-  themselves up, nobody has a password, and only an admin can reset one. The page answers an address with no sign-in
-  as it answers a wrong one. Access tokens last an hour, and the page may renew one for 30 days, until the person signs
-  out, which revokes it.
+- **Sign-in:** anyone with the page's address signs in with a code Cognito emails them. Nobody knows a password: each
+  code sets a new one that nobody keeps. The page sends at most 45 codes a day, one a minute and 10 a day to each
+  address, and the pool's triggers refuse a sign-up or a code the app did not count. Access tokens last an hour, and
+  the page may renew one for 30 days, until the person signs out, which revokes it.
 - **The page:** a strict content policy allows only the page's own script and styles. Requests that change notes
   must come from the page itself. Every input has a size limit, teams hold at most 5,000 notes, and unknown fields are
   refused.
 - **The app's permissions:** the app may read and write its own table, write its own logs, and list IAM Identity Center
   instances (`sso:ListInstances`) to find the AWS access portal its console links go through, nothing more.
-  ListInstances has no resource type, so its statement names `*`. The setup-only function may read only its own
-  sender's status and write its own logs.
+  ListInstances has no resource type, so its statement names `*`. The pool's triggers may only read the table and
+  write their own logs.
 - **A release cannot widen them.** Both roles carry one permissions boundary that names the same parts. Nuon's
   provision role, which runs the install's first deploy, may create that boundary; no role may write a new version of
   it, and the roles that ship releases may make or change the app's roles only with it attached. A release that
@@ -164,7 +164,7 @@ that cannot run away.
   (`deploy/nuon/permissions/`), none with admin rights. One permissions boundary holds all three to the app's parts and
   those of Nuon's sandbox (a private DNS zone and an image registry), each named or tagged for the install, and the
   removal role may only read and delete them. Some reach stays wider than the install, because AWS cannot name the part
-  ahead: a hosted zone's id, an HTTP API's routes and integrations (which carry no tags), and Cognito's own email role.
+  ahead: a hosted zone's id, and an HTTP API's routes and integrations (which carry no tags).
   Nuon's sandbox comes from the `main` branch of its repo; a vendor shipping to real customers would pin it.
 - **Data:** logs record each request's route, status and time, never a note or a name. The table keeps 35 days of
   point-in-time backups. Removing the install deletes the table, and AWS keeps one backup in the account for 35 days.
