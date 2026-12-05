@@ -74,9 +74,21 @@ const cents = (usd) => Math.round(usd * 100) / 100;
 export const ANSWER_BYTES = 19_000;
 // The page's check for changes, while nothing has changed: a 304 with no body, its headers and API Gateway's.
 export const CHECK_BYTES = 1_000;
-// How often a page in view checks for changes (app/page/notes.js CHECK_MS), and how long a typical person keeps it in view.
+// How often a page in view checks for changes (app/page/notes.js CHECK_MS, QUIET_CHECK_MS, AWAY_CHECK_MS): every 3
+// seconds while the person is active (an input, a click, scrolling or focus in the last minute), every 10 after a quiet
+// minute, every 30 after 5 quiet minutes; never while the tab is hidden.
 export const CHECK_SECONDS = 3;
-const IN_VIEW_HOURS = 2;
+export const QUIET_CHECK_SECONDS = 10;
+export const AWAY_CHECK_SECONDS = 30;
+// A typical person's tab in view on a workday, in hours at each pace: 4 hours in view, of which 1 active, 1 quiet for a
+// minute or more, and 2 away for 5 minutes or more. A guess, like the rest of what people do here.
+export const IN_VIEW = Object.freeze({ active: 1, quiet: 1, away: 2 });
+/** Requests a second that tabs in view send to check for changes, given how many are active, quiet and away. */
+export const checkRate = ({ active = 0, quiet = 0, away = 0 }) => active / CHECK_SECONDS + quiet / QUIET_CHECK_SECONDS + away / AWAY_CHECK_SECONDS;
+/** A person's checks in a workday, from their hours in view at each pace. */
+export const checksPerDay = (hours = IN_VIEW) => Math.round(checkRate(hours) * 3600);
+/** How many tabs, all at one pace, fit in `share` of the throttle at `rate` a second. */
+export const tabsThatFit = (rate, pace, share = 0.5) => Math.floor(rate * share / checkRate({ [pace]: 1 }) + 1e-9);
 const TLS_BYTES = 6_000;
 const PACKET_OVERHEAD = 1.06; // 52 to 72 bytes of headers in each packet of up to 1,500
 // An answer that carries notes sends at most ANSWER_BYTES more than JSON_GROWTH times the bytes of the notes it read or
@@ -115,8 +127,9 @@ function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
 
 /**
  * A team of 20 on a working month: what each person does is a guess; the prices are AWS's. Most requests are the
- * page's check for changes, every 3 seconds while its tab is in view, never while it is hidden: here a tab in view 2
- * hours a workday, 2,400 checks. While nothing has changed a check is an empty 304 after one read of one small item.
+ * page's check for changes while its tab is in view, never while it is hidden: here a tab in view 4 hours a workday
+ * (IN_VIEW), 1,800 checks, where a fixed 3 seconds would send 4,800. While nothing has changed a check is an empty 304
+ * after one read of one small item.
  * The other requests are mostly the notes read again after someone changed one: the newest 50 notes, about 23 KB when
  * notes are 300 characters, read consistently. The page keeps a sign-in for 30 days (REFRESH_DAYS), so each person asks
  * for about one code a month, or two with a second browser.
@@ -124,7 +137,7 @@ function dataOutUsd(gb, tiers = PRICES.dataOutTiers) {
 const TYPICAL = Object.freeze({
   people: 20, workdays: 21, notesPerPersonDay: 5, storedGb: 0.01, codesPerPersonMonth: 2,
   requestsPerPersonDay: 100, readUnitsPerRequest: 6, secondsPerRequest: 0.03, bytesPerRequest: 24_000,
-  checksPerPersonDay: IN_VIEW_HOURS * 3600 / CHECK_SECONDS, readUnitsPerCheck: 0.5, secondsPerCheck: 0.01, bytesPerCheck: CHECK_BYTES,
+  checksPerPersonDay: checksPerDay(IN_VIEW), readUnitsPerCheck: 0.5, secondsPerCheck: 0.01, bytesPerCheck: CHECK_BYTES,
 });
 
 /** The sign-in line of a month: Cognito's active users. Its own email sends the codes, at no charge. */
@@ -213,8 +226,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const l of typical) console.log(`  ${l.part.padEnd(10)} $${l.usd.toFixed(2)}`);
   console.log(`  total      $${cents(typical.reduce((a, l) => a + l.usd, 0)).toFixed(2)}`);
   console.log('Nuon adds, always on:', nuonFixed());
+  const people = TYPICAL.people;
+  const share = (r, rate) => `${Math.round(100 * r / rate)}%`;
+  const mix = { active: people * IN_VIEW.active / 4, quiet: people * IN_VIEW.quiet / 4, away: people * IN_VIEW.away / 4 };
+  console.log(`Checks for changes: ${checksPerDay(IN_VIEW).toLocaleString('en-US')} a person a workday (${IN_VIEW.active} h active, ${IN_VIEW.quiet} h quiet, ${IN_VIEW.away} h away)`);
+  for (const rate of [DEFAULT_RATE, MAX_RATE]) {
+    console.log(`  throttle ${rate} a second: half of it fits ${tabsThatFit(rate, 'active')} active tabs, ${tabsThatFit(rate, 'quiet')} quiet, ${tabsThatFit(rate, 'away')} away;`
+      + ` ${people} in view as a typical day mixes them (${mix.active}/${mix.quiet}/${mix.away}) use ${checkRate(mix).toFixed(2)} a second, ${share(checkRate(mix), rate)};`
+      + ` ${people} all active use ${checkRate({ active: people }).toFixed(2)}, ${share(checkRate({ active: people }), rate)}`);
+  }
   for (const [what, bound] of [
     [`the throttle at ${DEFAULT_RATE} requests a second`, throttled(DEFAULT_RATE)],
+    [`the throttle at ${MAX_RATE} requests a second`, throttled(MAX_RATE)],
     ['no throttle, 10 at once (a new account)', unthrottled(10)],
     ['no throttle, 1,000 at once', unthrottled(1000)],
   ]) {

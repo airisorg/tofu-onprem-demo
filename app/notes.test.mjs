@@ -422,19 +422,48 @@ function liveNotes(notes) {
   return s;
 }
 
-/** A page signed in to `server`, with its every-3-seconds check in the test's hands. */
-async function livePage(server) {
-  let poll = null;
+/**
+ * A page signed in to `server`, with its clock in the test's hands: `advance(ms)` moves the time a second at a time,
+ * ticking the page's every-second clock each time, as the browser would; `poll()` moves it 3 seconds. `act()` is the
+ * person clicking somewhere on the page.
+ */
+async function livePage(server, { respond = server.respond } = {}) {
+  const clock = { now: Date.now() };
+  const ticks = [];
   const env = domEnv({
     notes: server.notes,
     onFetch: server.onFetch,
-    respond: server.respond,
+    respond,
     answer: server.answer,
-    timers: { setInterval: (fn, ms) => { if (ms === 3000) poll = fn; return 1; } },
+    clock,
+    timers: { setInterval: (fn, ms) => { if (ms === 1000) ticks.push(fn); return 1; } },
   });
   await settle();
-  return { env, poll: async () => { poll(); await settle(); } };
+  const flush = () => new Promise((r) => setImmediate(r));
+  const advance = async (ms) => {
+    for (let t = 0; t < ms; t += 1000) {
+      clock.now += 1000;
+      for (const fn of ticks) fn();
+      await flush();
+    }
+    await flush();
+  };
+  return { env, clock, ticks, advance, poll: () => advance(3000), act: async () => { await env.fire('pointerdown'); await flush(); } };
 }
+
+/** The seconds, from now, at which `server` is asked whether a note changed while the clock moves `ms`. */
+async function asksDuring(page, server, ms, each = null) {
+  const start = page.clock.now;
+  const seen = [];
+  for (let t = 0; t < ms; t += 1000) {
+    const n = server.asked.length;
+    await page.advance(1000);
+    if (server.asked.length > n) seen.push((page.clock.now - start) / 1000);
+    await each?.((page.clock.now - start) / 1000);
+  }
+  return seen;
+}
+const gapsOf = (times) => times.slice(1).map((t, i) => t - times[i]);
 
 const textOf = (li) => li.querySelector('[data-text]').children.map((c) => c.textContent).join('');
 const at = (n, text = `Note ${n}`) => ({ ...noteN(n), text });
@@ -487,26 +516,119 @@ test('a hidden tab asks nothing; coming back into view or into focus asks at onc
   assert.deepEqual(server.asked, [null, '"1"', '"1"'], 'and when the window comes back into focus');
 });
 
-test('a busy check is not tried again: the page skips more asks after each, at most 30 seconds apart, until one goes through', async () => {
+test('a busy check is not tried again: the page waits longer after each, at most 30 seconds, until one goes through', async () => {
   const server = liveNotes([at(1)]);
-  const { poll } = await livePage(server);
+  const page = await livePage(server);
   server.busy = true;
-  const asks = [];
-  for (let i = 0; i < 60; i += 1) {
-    const n = server.asked.length;
-    await poll();
-    if (server.asked.length > n) asks.push(i);
-    assert.ok(server.asked.length - n <= 1, 'one request a check: a busy answer is not tried again at once');
-  }
-  const gaps = asks.slice(1).map((a, i) => a - asks[i]);
-  assert.deepEqual(gaps.slice(0, 6), [2, 3, 5, 9, 10, 10], 'twice as long after each busy answer, up to 10 checks (30 seconds)');
-  assert.ok(gaps.every((g) => g <= 10));
+  // The person keeps working on the page all the while, so only the busy answers slow the checks.
+  const asks = await asksDuring(page, server, 180_000, async (s) => { if (s % 20 === 0) await page.act(); });
+  const gaps = gapsOf(asks);
+  assert.deepEqual(gaps.slice(0, 6), [6, 9, 15, 27, 30, 30], 'longer after each busy answer, up to 30 seconds');
+  assert.ok(gaps.every((g) => g <= 30));
+  assert.equal(server.asked.length, 1 + asks.length, 'one request a check: a busy answer is not tried again at once');
   server.busy = false;
-  for (let i = 0; i < 10; i += 1) await poll();
-  const n = server.asked.length;
-  await poll();
-  await poll();
-  assert.equal(server.asked.length, n + 2, 'once a check goes through, every 3 seconds again');
+  await page.act();
+  await page.advance(30_000);
+  const back = await asksDuring(page, server, 9000);
+  assert.deepEqual(gapsOf(back), [3, 3], 'once a check goes through, every 3 seconds again');
+});
+
+test('the checks slow down while nobody touches the page: every 3 seconds for a minute, every 10 until 5 minutes, then every 30', async () => {
+  const server = liveNotes([at(1)]);
+  const page = await livePage(server);
+  const asks = await asksDuring(page, server, 7 * 60_000);
+  assert.deepEqual(asks.filter((s) => s < 60), Array.from({ length: 19 }, (_, i) => 3 * (i + 1)), 'every 3 seconds for the first minute');
+  assert.deepEqual(gapsOf(asks.filter((s) => s >= 57 && s < 300)), Array(24).fill(10), 'every 10 seconds from 1 to 5 minutes');
+  assert.deepEqual(gapsOf(asks.filter((s) => s >= 297)), Array(4).fill(30), 'every 30 seconds after 5 minutes');
+  assert.equal(asks.length, 19 + 24 + 4, '47 checks in 7 minutes, not 140');
+});
+
+test('any activity brings the checks back to every 3 seconds at once, with a check right then', async () => {
+  for (const [what, act] of [
+    ['a click', (env) => env.fire('pointerdown')],
+    ['typing', (env) => env.keydown(env.root.querySelector('[data-search]'), { key: 'a' })],
+    ['input', (env) => env.fire('input')],
+    ['scrolling', (env) => env.fire('scroll')],
+    ['the mouse wheel', (env) => env.fire('wheel')],
+    ['focus', (env) => env.fire('focus')],
+    ['the tab coming back into view', (env) => env.fire('visibilitychange')],
+  ]) {
+    const server = liveNotes([at(1)]);
+    const page = await livePage(server);
+    await page.advance(6 * 60_000);
+    const quiet = await asksDuring(page, server, 60_000);
+    assert.equal(quiet.length, 2, `${what}: every 30 seconds while away`);
+    await page.advance(10_000);
+    const n = server.asked.length;
+    await act(page.env);
+    await settle();
+    assert.equal(server.asked.length, n + 1, `${what}: a check at once`);
+    assert.deepEqual(await asksDuring(page, server, 12_000), [3, 6, 9, 12], `${what}: then every 3 seconds`);
+  }
+});
+
+test('activity while the page is already checking every 3 seconds adds no check', async () => {
+  const server = liveNotes([at(1)]);
+  const page = await livePage(server);
+  const asks = await asksDuring(page, server, 60_000, async () => { await page.act(); await page.env.fire('scroll'); });
+  assert.deepEqual(gapsOf(asks), Array(19).fill(3), 'clicks and scrolling every second: still one check every 3 seconds');
+  assert.deepEqual(gapsOf(await asksDuring(page, server, 90_000, async (s) => { if (s === 50) await page.act(); })).slice(0, 25), Array(25).fill(3),
+    'a click 50 seconds in keeps it at 3 seconds for a minute more');
+});
+
+test('a person who was away sees others\' notes within 30 seconds, and within 10 after a quiet minute', async () => {
+  const server = liveNotes([at(1)]);
+  const page = await livePage(server);
+  await page.advance(90_000);
+  server.notes = [at(2, 'From a teammate'), at(1)];
+  server.version = 2;
+  await page.advance(10_000);
+  assert.deepEqual(page.env.root.querySelectorAll('li.note').map(textOf), ['From a teammate', 'Note 1'], 'within 10 seconds after a quiet minute');
+  await page.advance(10 * 60_000);
+  server.notes = [at(3, 'Later'), at(2, 'From a teammate'), at(1)];
+  server.version = 3;
+  await page.advance(30_000);
+  assert.equal(textOf(page.env.root.querySelectorAll('li.note')[0]), 'Later', 'within 30 seconds after 5 quiet minutes');
+});
+
+test('a hidden tab asks nothing however long it stays hidden, and its first check on coming back is at once', async () => {
+  const server = liveNotes([at(1)]);
+  const page = await livePage(server);
+  page.env.document.visibilityState = 'hidden';
+  await page.advance(20 * 60_000);
+  await page.env.fire('pointerdown');
+  await settle();
+  assert.deepEqual(server.asked, [null], 'nothing while hidden, at any pace');
+  page.env.document.visibilityState = 'visible';
+  await page.env.fire('visibilitychange');
+  await settle();
+  assert.equal(server.asked.length, 2);
+  assert.deepEqual(await asksDuring(page, server, 9000), [3, 6, 9]);
+});
+
+test('an add or an edit is sent at once, whatever the checks\' pace or their busy wait', async () => {
+  const server = liveNotes([at(1)]);
+  const sent = [];
+  const page = await livePage(server, {
+    respond: (path, init) => {
+      if (path === '/api/notes' && init?.method === 'POST') { sent.push(['POST', page.clock.now]); return { ok: true, status: 201, headers: { get: () => '' }, json: async () => ({ note: at(5, 'Mine') }) }; }
+      if (path.startsWith('/api/notes/') && init?.method === 'PATCH') sent.push(['PATCH', page.clock.now]);
+      return server.respond(path, init);
+    },
+  });
+  server.busy = true;
+  await page.advance(6 * 60_000); // away, and every check answered busy
+  const form = page.env.root.querySelector('[data-form="compose"]');
+  form.text = form.querySelector('textarea');
+  form.author = form.querySelector('input');
+  form.text.value = 'Mine';
+  const before = page.clock.now;
+  await form.listeners.submit[0]({ target: form, preventDefault: () => {} });
+  await settle();
+  const item = page.env.root.querySelectorAll('li.note').find((li) => textOf(li) === 'Note 1');
+  await page.env.click(item.querySelector('button[data-act="pin"]'));
+  await settle();
+  assert.deepEqual(sent, [['POST', before], ['PATCH', before]], 'both went out at once, with no time passing');
 });
 
 test('a note open for editing keeps what the person typed when someone else changes it, and says so in one quiet line', async () => {
@@ -554,7 +676,8 @@ test('a note open for deleting that someone else deleted stays until closed, and
 test('a list read while this person changed a note is not shown: the next check reads again', async () => {
   const server = liveNotes([at(1)]);
   let release = null;
-  let poll = null;
+  const clock = { now: Date.now() };
+  const ticks = [];
   const env = domEnv({
     notes: server.notes,
     onFetch: server.onFetch,
@@ -567,12 +690,13 @@ test('a list read while this person changed a note is not shown: the next check 
       if (path === '/api/notes' && init?.method === 'POST') return { ok: true, status: 201, headers: { get: () => '' }, json: async () => ({ note: at(5, 'Mine') }) };
       return server.respond(path, init);
     },
-    timers: { setInterval: (fn, ms) => { if (ms === 3000) poll = fn; return 1; } },
+    clock,
+    timers: { setInterval: (fn, ms) => { if (ms === 1000) ticks.push(fn); return 1; } },
   });
   await settle();
   server.version = 2;
   release = undefined;
-  poll();
+  for (let i = 0; i < 3; i += 1) { clock.now += 1000; ticks.forEach((fn) => fn()); }
   await settle();
   const form = env.root.querySelector('[data-form="compose"]');
   form.text = form.querySelector('textarea');
