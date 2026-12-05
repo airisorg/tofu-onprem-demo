@@ -52,6 +52,15 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
       default: throw new Error(`unexpected condition ${expression}`);
     }
   };
+  // An update of the form ADD #a :x, #b :y applied to `item`: true, or false for any other form.
+  const adds = (input, item) => {
+    if (!/^ADD #\w+ :\w+(, #\w+ :\w+)*$/.test(input.UpdateExpression)) return false;
+    for (const [, name, value] of input.UpdateExpression.matchAll(/(#\w+) (:\w+)/g)) {
+      const attr = input.ExpressionAttributeNames[name];
+      item[attr] = { N: String(Number(item[attr]?.N ?? 0) + Number(input.ExpressionAttributeValues[value].N)) };
+    }
+    return true;
+  };
   // Each part as DynamoDB would apply it, or the code it would refuse it with: checked first, then applied together.
   function transact(parts) {
     const codes = parts.map(({ Put, Update, Delete }) => {
@@ -64,10 +73,8 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
       if (Put) items.set(keyOf(Put.Item), structuredClone(Put.Item));
       if (Delete) items.delete(keyOf(Delete.Key));
       if (Update) {
-        const [, name, value] = /^ADD (#\w+) (:\w+)$/.exec(Update.UpdateExpression);
-        const attr = Update.ExpressionAttributeNames[name];
         const item = items.get(keyOf(Update.Key)) ?? structuredClone(Update.Key);
-        item[attr] = { N: String(Number(item[attr]?.N ?? 0) + Number(Update.ExpressionAttributeValues[value].N)) };
+        adds(Update, item);
         items.set(keyOf(Update.Key), item);
       }
     }
@@ -95,7 +102,11 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
             const take = Math.min(input.Limit ?? Infinity, pageSize);
             const page = all.slice(from, from + take);
             const last = page.at(-1);
-            return { Items: structuredClone(page), ...(from + take < all.length ? { LastEvaluatedKey: { pk: last.pk, sk: last.sk } } : {}) };
+            // A projection keeps only the attributes it names.
+            const shown = input.ProjectionExpression
+              ? page.map((i) => Object.fromEntries(input.ProjectionExpression.split(', ').map((n) => input.ExpressionAttributeNames[n]).filter((a) => a in i).map((a) => [a, i[a]])))
+              : page;
+            return { Items: structuredClone(shown), ...(from + take < all.length ? { LastEvaluatedKey: { pk: last.pk, sk: last.sk } } : {}) };
           }
           case 'UpdateItem': {
             const found = items.get(keyOf(input.Key));
@@ -105,11 +116,7 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
             }
             // As DynamoDB does, an update of an item that is not there makes it.
             const item = found ?? structuredClone(input.Key);
-            const add = /^ADD (#\w+) (:\w+)$/.exec(input.UpdateExpression);
-            if (add) {
-              const attr = input.ExpressionAttributeNames[add[1]];
-              item[attr] = { N: String(Number(item[attr]?.N ?? 0) + Number(input.ExpressionAttributeValues[add[2]].N)) };
-            } else {
+            if (!adds(input, item)) {
               for (const set of input.UpdateExpression.replace(/^SET /, '').split(', ')) {
                 const [n, v] = set.split(' = ');
                 item[input.ExpressionAttributeNames[n]] = input.ExpressionAttributeValues[v];
@@ -133,7 +140,8 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
     },
   };
   const count = () => Number(items.get('count|notes')?.n.N ?? 0);
-  return { sdk, sent, items, count };
+  const version = () => Number(items.get('count|notes')?.v?.N ?? 0);
+  return { sdk, sent, items, count, version };
 }
 
 const note = (id, text, at) => ({ id, text, author: 'Sample teammate', pinned: false, created: at, updated: at });
@@ -163,9 +171,9 @@ test('the store writes each note under one partition, only if it is new, and cou
           Update: {
             TableName: 'shared-notes-notes',
             Key: { pk: { S: 'count' }, sk: { S: 'notes' } },
-            UpdateExpression: 'ADD #n :by',
-            ExpressionAttributeNames: { '#n': 'n' },
-            ExpressionAttributeValues: { ':by': { N: '1' }, ':max': { N: '5000' } },
+            UpdateExpression: 'ADD #n :by, #v :one',
+            ExpressionAttributeNames: { '#n': 'n', '#v': 'v' },
+            ExpressionAttributeValues: { ':by': { N: '1' }, ':one': { N: '1' }, ':max': { N: '5000' } },
             ConditionExpression: 'attribute_not_exists(#n) OR #n < :max',
           },
         },
@@ -173,8 +181,44 @@ test('the store writes each note under one partition, only if it is new, and cou
     },
   });
   assert.equal(fake.count(), 1);
+  assert.equal(fake.version(), 1, 'the same transaction moves the notes\' version on');
   await assert.rejects(store.create(note(id(1), 'Again', 2000), MAX), { name: 'TransactionCanceledException' });
   assert.equal(fake.count(), 1, 'a refused note is not counted');
+  assert.equal(fake.version(), 1, 'nor does it move the version');
+});
+
+test('the notes\' version is one small item read at half the cost, and each add, change and delete moves it on', async () => {
+  const fake = fakeDynamo();
+  const store = dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk });
+  assert.equal(await store.version(), 0, '0 before the first note');
+  assert.deepEqual(fake.sent.at(-1), {
+    name: 'Query',
+    input: {
+      TableName: 't',
+      KeyConditionExpression: '#pk = :pk AND #sk = :sk',
+      ExpressionAttributeNames: { '#pk': 'pk', '#sk': 'sk', '#v': 'v' },
+      ExpressionAttributeValues: { ':pk': { S: 'count' }, ':sk': { S: 'notes' } },
+      ProjectionExpression: '#v',
+      ConsistentRead: false,
+      Limit: 1,
+    },
+  });
+  await store.create(note(id(1), 'Hello', 1000), MAX);
+  await store.create(note(id(2), 'Again', 1000), MAX);
+  assert.equal(await store.version(), 2);
+  await store.update(id(1), { text: 'Hi' }, 2000);
+  assert.equal(await store.version(), 3);
+  await store.update(id(1), { pinned: true }, 3000);
+  assert.equal(await store.version(), 4);
+  assert.equal(await store.update(id(9), { text: 'x' }, 4000), null);
+  assert.equal(await store.version(), 4, 'a change to a note that is gone moves nothing');
+  await store.remove(id(2));
+  assert.equal(await store.version(), 5);
+  await store.remove(id(2));
+  assert.equal(await store.version(), 5, 'nor does a delete that finds nothing');
+  assert.equal(fake.count(), 1, 'the count is kept beside it, unchanged by edits');
+  assert.equal(await store.create(note(id(3), 'Full', 1), { max: 1 }), false);
+  assert.equal(await store.version(), 5, 'nor does a note refused for a full table');
 });
 
 test('the store keeps at most `max` notes: one more is refused and nothing is written, and a delete makes room', async () => {
@@ -237,7 +281,12 @@ test('the store changes only text, pinned and updated, and says when a note is g
   // Pinning isn't an edit: `updated` stays when the text last changed.
   const pinned = await store.update(id(1), { pinned: true }, 2000);
   assert.deepEqual(pinned, { id: id(1), text: 'Hello', author: 'Sample teammate', pinned: true, created: 1000, updated: 1000 });
-  const sent = fake.sent.at(-1).input;
+  // The note first, then the version, so a page that sees the new version reads the changed note.
+  assert.deepEqual(fake.sent.at(-1), {
+    name: 'UpdateItem',
+    input: { TableName: 't', Key: { pk: { S: 'count' }, sk: { S: 'notes' } }, UpdateExpression: 'ADD #v :one', ExpressionAttributeNames: { '#v': 'v' }, ExpressionAttributeValues: { ':one': { N: '1' } } },
+  });
+  const sent = fake.sent.at(-2).input;
   assert.equal(sent.UpdateExpression, 'SET #pinned = :pinned');
   assert.deepEqual(Object.keys(sent.ExpressionAttributeNames), ['#pinned']);
   assert.equal(sent.ConditionExpression, 'attribute_exists(sk)');
@@ -247,7 +296,7 @@ test('the store changes only text, pinned and updated, and says when a note is g
   assert.equal(edited.text, 'Hi');
   assert.equal(edited.pinned, true);
   assert.equal(edited.updated, 3000);
-  assert.equal(fake.sent.at(-1).input.UpdateExpression, 'SET #text = :text, #updated = :updated');
+  assert.equal(fake.sent.at(-2).input.UpdateExpression, 'SET #text = :text, #updated = :updated');
 
   assert.equal(await store.update(id(2), { text: 'x' }, 4000), null);
   assert.equal(await store.remove(id(1)), true);
