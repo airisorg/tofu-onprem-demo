@@ -11,6 +11,7 @@
   --line-2: #d3d4ce;
   --accent: #0f766e;
   --accent-hover: #0c625b;
+  --accent-press: #0a524c;
   --accent-ink: #ffffff;
   --accent-soft: #e3f2ef;
   --pin: #9a6a00;
@@ -37,6 +38,7 @@
     --line-2: #353a3f;
     --accent: #3cc2b2;
     --accent-hover: #5fd2c4;
+    --accent-press: #84ddd2;
     --accent-ink: #062521;
     --accent-soft: #12302c;
     --pin: #f0c46a;
@@ -75,11 +77,29 @@ button, .ghost, .primary {
   font: inherit; cursor: pointer; border-radius: 9px; border: 1px solid transparent; display: inline-flex;
   align-items: center; gap: 6px; text-decoration: none; white-space: nowrap;
 }
-.primary { background: var(--accent); color: var(--accent-ink); font-weight: 600; padding: 9px 16px; min-height: 40px; }
-.primary:hover { background: var(--accent-hover); }
+.primary {
+  background: var(--accent); color: var(--accent-ink); font-weight: 600; padding: 9px 16px; min-height: 40px;
+  transition: background-color 0.12s ease, transform 0.06s ease;
+}
+.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.primary:active:not(:disabled) { background: var(--accent-press); transform: translateY(1px); }
 .primary:disabled { opacity: 0.6; cursor: default; }
-.ghost { background: transparent; color: var(--ink-2); padding: 7px 11px; font-weight: 550; font-size: 14px; }
-.ghost:hover { background: var(--code-bg); color: var(--ink); }
+/* Working: a spinner inside the button, its words kept, so its size never changes. */
+.primary[aria-busy="true"] { opacity: 0.85; cursor: progress; }
+.primary[aria-busy="true"]::before {
+  content: ''; width: 15px; height: 15px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+  animation: spin 0.7s linear infinite; flex: none;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.ghost { background: transparent; color: var(--ink-2); padding: 7px 11px; font-weight: 550; font-size: 14px; transition: background-color 0.12s ease; }
+.ghost:hover:not(:disabled) { background: var(--code-bg); color: var(--ink); }
+.ghost:active:not(:disabled) { background: var(--line); }
+.ghost:disabled { color: var(--muted); opacity: 0.55; cursor: default; }
+.link {
+  display: inline; background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--accent);
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.link:hover { color: var(--accent-hover); }
 .danger { background: var(--bad); color: #fff; font-weight: 600; padding: 7px 12px; }
 .icon {
   background: transparent; color: var(--muted); padding: 5px 8px; font-size: 13px; font-weight: 500; gap: 5px;
@@ -95,19 +115,37 @@ button, .ghost, .primary {
 }
 .signin-card {
   width: min(400px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
-  padding: 32px 28px; display: grid; gap: 16px; box-shadow: var(--shadow);
+  padding: 32px 28px 28px; display: grid; gap: 20px; box-shadow: var(--shadow);
 }
-.signin-card h1 { font-size: 22px; }
-.signin-card > p { color: var(--ink-2); }
-.signin-card .primary, .signin-card .ghost { justify-content: center; }
+.step { display: grid; gap: 14px; }
+.step-head { display: grid; gap: 6px; }
+.step-head h1 { font-size: 22px; line-height: 1.25; }
+.step-head p { color: var(--ink-2); }
+.step-head b { font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
 .field { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
 input, textarea {
   font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-2); border-radius: 9px;
   padding: 9px 12px; min-width: 0;
 }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; border-color: transparent; }
-.error, .signin-card > p.error { color: var(--bad); font-size: 14px; }
+.signin .field input { height: 44px; font-size: 16px; font-weight: 400; } /* 16px: phones do not zoom in on it */
+.signin .field input[name="code"] { letter-spacing: 0.12em; font-variant-numeric: tabular-nums; }
+.wide { width: 100%; justify-content: center; min-height: 44px; }
+/* One line under the field, kept when empty, so a message never moves the button. */
+.msg { min-height: 20px; margin: -6px 0 -4px; font-size: 13.5px; line-height: 20px; color: var(--bad); }
+.msg[hidden] { display: block !important; visibility: hidden; }
+.msg.quiet { color: var(--muted); font-variant-numeric: tabular-nums; }
+.again { display: grid; gap: 2px; }
+.again-note { min-height: 20px; font-size: 13.5px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.again-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -11px; }
+.error { color: var(--bad); font-size: 14px; }
 .hint, .fine { color: var(--muted); font-size: 13px; }
+.signin-card .hint { padding-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 420px) {
+  .signin { padding-block: 16px; align-items: start; padding-top: max(24px, 8vh); }
+  .signin-card { padding: 24px 20px 20px; border-radius: 14px; }
+}
 
 /* The brand mark */
 .mark {

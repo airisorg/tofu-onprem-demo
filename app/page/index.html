@@ -22,31 +22,49 @@
 <div class="loading" data-view="loading" aria-live="polite">Opening your notes…</div>
 
 <main class="signin" data-view="signin" hidden>
-  <form class="signin-card" data-form="signin" novalidate>
+  <div class="signin-card">
     <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
-    <h1>Shared notes</h1>
-    <p>Enter your work email, and we'll email you a code that opens your team's notes.</p>
-    <label class="field">
-      <span>Email</span>
-      <input name="email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off" maxlength="254" required>
-    </label>
-    <p class="error" data-error="signin" role="alert" hidden></p>
-    <button type="submit" class="primary">Email me a code</button>
-    <p class="hint">Not added yet? Whoever set up Shared notes in your AWS account adds people in Amazon Cognito.</p>
-  </form>
-  <form class="signin-card" data-form="code" novalidate hidden>
-    <span class="mark mark-lg"><svg><use href="#i-mark"/></svg></span>
-    <h1>Check your email</h1>
-    <p data-code-sent>If that email can sign in, we emailed it a code.</p>
-    <label class="field">
-      <span>Code</span>
-      <input name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength="12" required>
-    </label>
-    <p class="error" data-error="code" role="alert" hidden></p>
-    <button type="submit" class="primary">Open notes</button>
-    <button type="button" class="ghost" data-restart>Use another email, or get a new code</button>
-    <p class="hint">No email? Check Spam, then ask whoever set up Shared notes to add you.</p>
-  </form>
+    <form class="step" data-form="signin" novalidate>
+      <div class="step-head">
+        <h1>Sign in or create your account</h1>
+        <p>Enter your email. We'll send you a code.</p>
+      </div>
+      <label class="field">
+        <span>Email</span>
+        <input name="email" type="email" autocomplete="email" spellcheck="false" autocapitalize="off" maxlength="254" placeholder="name@example.com" required>
+      </label>
+      <p class="msg" data-error="signin" role="alert"></p>
+      <button type="submit" class="primary wide">Email me a code</button>
+      <p class="hint">Everyone who signs in sees the same notes.</p>
+    </form>
+    <form class="step" data-form="code" novalidate hidden>
+      <div class="step-head">
+        <h1>Check your email</h1>
+        <p data-code-sent>We sent you a code.</p>
+      </div>
+      <label class="field">
+        <span>Code</span>
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" maxlength="12" placeholder="6 digits" required>
+      </label>
+      <p class="msg" data-error="code" role="alert"></p>
+      <button type="submit" class="primary wide">Sign in</button>
+      <div class="again">
+        <p class="again-note" data-again-note aria-live="polite"></p>
+        <div class="again-actions">
+          <button type="button" class="ghost" data-again disabled>Send a new code</button>
+          <button type="button" class="ghost" data-restart>Use another email</button>
+        </div>
+      </div>
+      <p class="hint">Codes come from no-reply@verificationemail.com.</p>
+    </form>
+    <section class="step limit" data-limit role="status" hidden>
+      <div class="step-head">
+        <h1>Sign-in emails are used up for today.</h1>
+        <p>They reset at <b data-reset-at></b> (<span data-reset-in></span>).</p>
+      </div>
+      <p class="hint">Anyone already signed in can keep working.</p>
+    </section>
+  </div>
 </main>
 
 <div class="shell" data-view="notes" hidden>

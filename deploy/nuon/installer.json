@@ -5,7 +5,7 @@
   "homepage_url": "https://github.com/airisorg/tofu-onprem-demo",
   "documentation_url": "https://github.com/airisorg/tofu-onprem-demo#readme",
   "github_url": "https://github.com/airisorg/tofu-onprem-demo",
-  "post_install_markdown": "## Shared Notes is running\n\nOpen the notes page from this install's outputs (`app_url`) and sign in with the work email you gave during setup. Cognito emails you a code.\n\nTo let a colleague in, add their email to the install's Cognito user pool (`user_pool_id`) in your AWS console. While your account is in Amazon SES's sandbox, codes reach only addresses SES has confirmed.",
+  "post_install_markdown": "## Shared Notes is running\n\nOpen the notes page from this install's outputs (`app_url`).\n\nAnyone with the link can sign in with their email and gets a code.",
   "copyright_markdown": "Shared Notes is a sample app, licensed under Apache-2.0.",
   "footer_markdown": "[Source](https://github.com/airisorg/tofu-onprem-demo) | [License](https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE)"
 }

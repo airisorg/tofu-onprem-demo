@@ -38,17 +38,6 @@ variable "max_concurrent_requests" {
   }
 }
 
-variable "admin_email" {
-  type        = string
-  description = "The AWS admin's work email. They sign in to the notes page with it first, and the team's sign-in codes come from it once they open the link AWS emails it during the first deploy."
-
-  # Three bounded runs and no repeated group, so a long value is checked at once.
-  validation {
-    condition     = can(regex("^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,189}\\.[A-Za-z]{2,24}$", var.admin_email))
-    error_message = "admin_email must be one plain email address, such as it-admin@example.com."
-  }
-}
-
 variable "app_version" {
   type        = string
   description = "The Shared notes version to run, such as v1 or v2. The page shows it, and search turns on from v2."

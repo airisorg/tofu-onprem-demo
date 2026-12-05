@@ -1,8 +1,8 @@
 // Shared notes: a notes page for one team, running in the team's own AWS account.
 //
 // One Lambda function answers everything: the page (page/) and a small JSON API over one DynamoDB table. Staff sign in
-// with their email: Cognito, in a user pool in the same account, emails them a one-time code, and the function swaps
-// that code for Cognito's tokens. The page then sends the access token with each request, and the function checks it
+// with their email: anyone with the page's address may. Cognito, in a user pool in the same account, emails them a
+// one-time code, and the function swaps that code for Cognito's tokens. The page then sends the access token with each request, and the function checks it
 // itself against the pool's public keys. Nothing here calls anything outside the account: DynamoDB and Cognito in its
 // Region, and IAM Identity Center in any Region, for the AWS access portal the page's console links go through.
 //
@@ -27,13 +27,21 @@ const MAX_AUTHOR = 60;
 const MAX_NOTES = 5000; // notes a team can keep, so the table's size, and its bill, has a ceiling
 const PAGE_SIZE = 50; // notes in one list answer: 50 of the longest notes are well under Lambda's 6 MB answer limit
 const EXPORT_PAGE = 100; // notes in one export request: the page asks for pages until it has them all
-// Sign-in codes one email address may ask for in one day (UTC). Each one is an email SES bills, so this bounds what a
-// stranger who knows a colleague's address can make the account send, whichever network they send from. A person
-// needs about one a month: the page keeps them signed in for 30 days.
+// Sign-in codes one email address may ask for in one email day (below), and the seconds between two of them. A person
+// needs about one a month: the page keeps them signed in for 30 days. Cognito also holds one address to 5 to 20 codes an
+// hour, by its own reading of the risk (AWS's Cognito quotas page, read 2026-12-05).
 const CODES_PER_DAY = 10;
+const CODE_GAP_S = 60;
+// Sign-in emails the whole page may send in one email day. Cognito sends them with its own email, which sends at most
+// 50 a day for the AWS account and starts again at 09:00 UTC (AWS's Cognito quotas page, read 2026-12-05). The page
+// counts its own a little under that, so it knows when they run out and when they come back, to the minute: Cognito
+// says neither. Another user pool in the account spends from the same 50, so Cognito may still refuse first.
+const EMAILS_PER_DAY = 45;
+const DAY_STARTS_UTC_HOUR = 9;
+const CODE_HOURS = 1; // a code works this long (Cognito's own, for the code it emails here)
 const MAX_EMAIL = 254;
 const MAX_TOKEN = 8192; // characters in an access or refresh token; Cognito's are about 1,000 and 1,800
-const MAX_CHALLENGE = 6000; // characters in the sign-in step the page hands back with the code
+const MAX_CHALLENGE = 400; // characters in the sign-in step the page hands back with the code
 const KEYS_REREAD_MS = 5 * 60_000; // a token signed with a key this instance has not seen reads the keys again, at most this often
 const CLOCK_SKEW_S = 60; // a token may say it was made up to a minute ahead of this clock
 // The HTTP methods a log line names; any other is logged as OTHER, so a long made-up one cannot lengthen the line.
@@ -42,14 +50,11 @@ const ID = /^[0-9a-z]{25}$/;
 
 // What the page says when sign-in cannot go on.
 const SIGN_IN = 'Sign in with your email.';
-const NOT_INVITED = "That email can't sign in to these notes. If it should, ask whoever looks after Shared notes in your AWS account to add it.";
-const WRONG_CODE = "That code doesn't match. Check the newest email from Shared notes and try again.";
-const OLD_CODE = 'That code has expired. Ask for a new one.';
-// What Cognito answers when it sends no code. Its app client hides who is in the pool (PreventUserExistenceErrors), so
-// for an address that isn't, it answers as for a person in some state of its own choosing, and the state differs from
-// address to address: a code step, a choice of sign-in, or a password reset (all three seen live, 11-30). So none of
-// these may tell the page anything a code sent would not.
-const NO_CODE = ['NotAuthorizedException', 'UserNotFoundException', 'UserNotConfirmedException', 'PasswordResetRequiredException', 'NoEmailCode'];
+const WRONG_CODE = "That code doesn't match. Try again.";
+const OLD_CODE = 'That code has expired.';
+const USED_UP = 'Sign-in emails are used up for today.';
+const TOO_MANY_TRIES = 'Too many tries. Wait an hour, then try again.';
+const POOL_KEY = 'all'; // the whole page's count of emails, beside each address's (whose keys are 43-character hashes)
 
 // AWS Region codes, as the console names them.
 const REGION_NAMES = {
@@ -81,11 +86,23 @@ const PORTAL_REGIONS = [
 
 /** A failure the person can act on: the status code and the sentence the page shows. */
 class Refusal extends Error {
-  constructor(status, message, headers = {}) {
+  constructor(status, message, headers = {}, more = {}) {
     super(message);
     this.status = status;
     this.headers = headers;
+    this.more = more; // what else the page needs to show it: a reason, and when to try again
   }
+}
+
+/** The email day a moment falls in, named by the UTC date it starts on, and when it ends (at the next 09:00 UTC). */
+function emailDay(at) {
+  const day = new Date(at - DAY_STARTS_UTC_HOUR * 3_600_000).toISOString().slice(0, 10);
+  return { day, ends: Date.parse(`${day}T00:00:00Z`) + (24 + DAY_STARTS_UTC_HOUR) * 3_600_000 };
+}
+
+/** The refusal when the day's sign-in emails are used up: the page shows when they come back, in its own time zone. */
+function usedUp(ends, at) {
+  return new Refusal(429, USED_UP, { 'Retry-After': String(Math.max(1, Math.ceil((ends - at) / 1000))) }, { reason: 'used-up', resetAt: new Date(ends).toISOString() });
 }
 
 /**
@@ -120,45 +137,65 @@ function createApp({
     ['GET', /^\/$/, 'page', () => ({ status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Encoding': 'gzip' }, body: page.gzip, base64: true })],
     ['GET', /^\/api\/health$/, 'health', () => json(200, { ok: true, version })],
 
-    // Sign-in, step one: Cognito emails the address a code, if it belongs to someone in the pool. The page gets back
-    // the step to hand in with the code, and the address as Cognito shows it (a***@e***). The answer is the same
-    // whether or not a code went out: the page says a code went out if the address can sign in.
+    // Sign-in, step one: Cognito emails the address a code. Anyone may sign in, so an address new to the pool is signed
+    // up first; the pool's sign-up trigger confirms it without an email of its own. Each code is one email, counted
+    // twice before it goes: for the address (a cap a day, and a gap between two) and for the whole page (EMAILS_PER_DAY).
+    // The page gets back the step to hand in with the code, the address as Cognito shows it (a***@e***), and when it may
+    // ask for another.
     ['POST', /^\/api\/sign-in$/, 'sign-in', async (r) => {
       const { email } = fields(r.body, { email: 'string' }, { all: true });
       const address = emailOf(email);
       const key = crypto.createHash('sha256').update(address).digest('base64url'); // the table never holds the address
-      const day = new Date(now()).toISOString().slice(0, 10);
+      const at = now();
+      const { day, ends } = emailDay(at);
       if (!await timed(r.trace, 'dynamodb', () => store.countCode(key, { day, max: CODES_PER_DAY }))) {
-        throw new Refusal(429, `That email has had ${CODES_PER_DAY} codes today. Use the newest one, or ask again tomorrow.`, { 'Retry-After': String(Math.max(1, Math.ceil((Date.parse(`${day}T00:00:00Z`) + 86_400_000 - now()) / 1000))) });
+        throw new Refusal(429, `That email has had ${CODES_PER_DAY} codes today. Use the newest one.`, { 'Retry-After': String(Math.max(1, Math.ceil((ends - at) / 1000))) }, { reason: 'address-day', resetAt: new Date(ends).toISOString() });
       }
-      let started;
+      const wait = await timed(r.trace, 'dynamodb', () => store.waitCode(key, { at, gapMs: CODE_GAP_S * 1000 }));
+      if (wait > 0) {
+        await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));
+        const s = Math.ceil(wait / 1000);
+        throw new Refusal(429, `You can ask for another code in ${s} seconds.`, { 'Retry-After': String(s) }, { reason: 'wait', retryAt: new Date(at + wait).toISOString() });
+      }
+      if (!await timed(r.trace, 'dynamodb', () => store.countCode(POOL_KEY, { day, max: EMAILS_PER_DAY }))) {
+        await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));
+        throw usedUp(ends, at);
+      }
       try {
-        started = await timed(r.trace, 'cognito', () => cognito.startSignIn(address));
+        await timed(r.trace, 'cognito', () => cognito.signUp(address));
+        await timed(r.trace, 'cognito', () => cognito.sendCode(address));
       } catch (err) {
         // No code went out, so none is counted.
         await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));
-        if (!NO_CODE.includes(err?.name)) throw err;
-        // A step that opens nothing: Cognito refuses its made-up session, as it refuses an old one. Cognito names the
-        // person by an id (a UUID) and its sessions are about 1,608 characters (live 11-30), so the step looks the same.
-        started = { username: crypto.randomUUID(), session: crypto.randomBytes(1206).toString('base64url') };
+        await timed(r.trace, 'dynamodb', () => store.uncountCode(POOL_KEY, { day }));
+        if (err?.name === 'LimitExceededException') {
+          // Cognito's own email is used up for the account (another user pool may share it): the page's count says so
+          // too, until the day ends. Any other limit is this address's, an hour long.
+          if (/daily|email limit/i.test(String(err.message))) {
+            await timed(r.trace, 'dynamodb', () => store.fillCode(POOL_KEY, { day, max: EMAILS_PER_DAY }));
+            throw usedUp(ends, at);
+          }
+          throw new Refusal(429, TOO_MANY_TRIES, { 'Retry-After': '3600' }, { reason: 'tries' });
+        }
+        throw err;
       }
-      return json(200, { challenge: packChallenge(started), to: maskEmail(address) });
+      return json(200, { challenge: packChallenge(address), to: maskEmail(address), retryAt: new Date(at + CODE_GAP_S * 1000).toISOString(), hours: CODE_HOURS });
     }],
     // Step two: the code. Cognito checks it and answers with tokens; the page keeps them and sends the access token
     // with each request. The answer is the session the page shows, as GET /api/session gives it, with the tokens.
     ['POST', /^\/api\/session$/, 'session-start', async (r) => {
       const input = fields(r.body, { challenge: 'string', code: 'string' }, { all: true });
-      const step = unpackChallenge(input.challenge);
+      const address = unpackChallenge(input.challenge);
       const code = input.code.replace(/\s+/g, '');
-      if (!/^[0-9]{6,8}$/.test(code)) throw new Refusal(400, 'Enter the code from the email: 6 to 8 digits.');
-      if (!step) throw new Refusal(401, OLD_CODE);
+      if (!/^[0-9]{6,8}$/.test(code)) throw new Refusal(400, 'Enter the code from the email: 6 digits.');
+      if (!address) throw new Refusal(401, OLD_CODE, {}, { reason: 'expired' });
       let tokens;
       try {
-        tokens = await timed(r.trace, 'cognito', () => cognito.answerCode({ username: step.username, session: step.session, code }));
+        tokens = await timed(r.trace, 'cognito', () => cognito.answerCode({ email: address, code }));
       } catch (err) {
-        if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE);
-        if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) throw new Refusal(401, OLD_CODE);
-        if (err?.name === 'UserNotFoundException') throw new Refusal(403, NOT_INVITED);
+        if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE, {}, { reason: 'wrong' });
+        if (['ExpiredCodeException', 'NotAuthorizedException', 'UserNotFoundException'].includes(err?.name)) throw new Refusal(401, OLD_CODE, {}, { reason: 'expired' });
+        if (err?.name === 'LimitExceededException') throw new Refusal(429, TOO_MANY_TRIES, { 'Retry-After': '3600' }, { reason: 'tries' });
         throw err;
       }
       return json(200, { ...session(), tokens: { access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn } });
@@ -263,7 +300,7 @@ function createApp({
   }
 
   function refusal(err) {
-    if (err instanceof Refusal) return { ...json(err.status, { error: err.message }), headers: { 'Content-Type': 'application/json', ...err.headers } };
+    if (err instanceof Refusal) return { ...json(err.status, { error: err.message, ...err.more }), headers: { 'Content-Type': 'application/json', ...err.headers } };
     if (isThrottle(err)) return { ...json(503, { error: 'The notes are busy. Try again in a moment.' }), headers: { 'Content-Type': 'application/json', 'Retry-After': '1' } };
     return { ...json(500, { error: 'Something went wrong on the server. Try again; if it keeps happening, tell your AWS admin.' }), failure: err };
   }
@@ -327,13 +364,13 @@ function maskEmail(address) {
   return `${address[0]}***@${address[at + 1]}***`;
 }
 
-/** The sign-in step the page hands back with the code: Cognito's session and the user it is for, in one opaque value. */
-const packChallenge = ({ username, session }) => Buffer.from(JSON.stringify({ u: username, s: session })).toString('base64url');
+/** The sign-in step the page hands back with the code: the address the code went to, in one opaque value. */
+const packChallenge = (address) => Buffer.from(JSON.stringify({ e: address })).toString('base64url');
 function unpackChallenge(text) {
   if (text.length > MAX_CHALLENGE || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
   try {
-    const { u, s } = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
-    return typeof u === 'string' && u.length >= 1 && u.length <= 128 && typeof s === 'string' && s.length >= 20 && s.length <= 4096 ? { username: u, session: s } : null;
+    const { e } = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    return typeof e === 'string' ? emailOf(e) : null;
   } catch {
     return null;
   }
@@ -573,9 +610,15 @@ function baseHeaders(local) {
 // without it. Tests pass their own `load`.
 
 /**
- * The staff user pool, through its app client. Sign-in, refresh and revoking are Cognito's public calls, which take no
- * AWS permission (Cognito reads no IAM policy for them), so the function's role holds none for Cognito. The pool's
- * keys are public too, at the issuer's own address.
+ * The user pool, through its app client. Every call here is one of Cognito's public calls, which take no AWS permission
+ * (Cognito reads no IAM policy for them), so the function's role holds none for Cognito. The pool's keys are public too,
+ * at the issuer's own address.
+ *
+ * Cognito's own email (the pool sends no email through SES) cannot send its sign-in codes (EMAIL_OTP), but it can send
+ * the code of a password reset. So that code is the sign-in code here: nobody ever knows a password. Sign-up gives a new
+ * address a password nobody keeps, and the pool's sign-up trigger confirms it. Each code is a reset (ForgotPassword);
+ * the pool's message trigger words its email as a sign-in code. The code then sets another password nobody keeps
+ * (ConfirmForgotPassword), and the function signs in with it at once, in the same request, for the tokens.
  */
 function cognitoClient({ region, poolId, clientId, load = () => require('@aws-sdk/client-cognito-identity-provider'), fetchKeys = getKeys }) {
   let sdk = null;
@@ -596,16 +639,26 @@ function cognitoClient({ region, poolId, clientId, load = () => require('@aws-sd
   return {
     issuer,
     clientId,
-    // Choice-based sign-in, asking for the emailed code. Cognito sends it through SES from the pool's sender.
-    async startSignIn(email) {
+    // A new address joins the pool; one already in it is left as it is.
+    async signUp(email) {
       const { c, client: cl } = client();
-      const out = await cl.send(new c.InitiateAuthCommand({ AuthFlow: 'USER_AUTH', ClientId: clientId, AuthParameters: { USERNAME: email, PREFERRED_CHALLENGE: 'EMAIL_OTP' } }));
-      if (out.ChallengeName !== 'EMAIL_OTP' || !out.Session) throw Object.assign(new Error(`Cognito asked for ${out.ChallengeName ?? 'nothing'}, not an email code`), { name: 'NoEmailCode' });
-      return { session: out.Session, username: out.ChallengeParameters?.USERNAME ?? email, to: out.ChallengeParameters?.CODE_DELIVERY_DESTINATION };
+      try {
+        await cl.send(new c.SignUpCommand({ ClientId: clientId, Username: email, Password: unusablePassword(), UserAttributes: [{ Name: 'email', Value: email }] }));
+      } catch (err) {
+        if (err?.name !== 'UsernameExistsException') throw err;
+      }
     },
-    async answerCode({ username, session, code }) {
+    // Cognito emails the address a code, from its own sender.
+    async sendCode(email) {
       const { c, client: cl } = client();
-      return tokens(await cl.send(new c.RespondToAuthChallengeCommand({ ClientId: clientId, ChallengeName: 'EMAIL_OTP', Session: session, ChallengeResponses: { USERNAME: username, EMAIL_OTP_CODE: code } })));
+      await cl.send(new c.ForgotPasswordCommand({ ClientId: clientId, Username: email }));
+    },
+    // The code, then a sign-in with the password it set, which is forgotten as soon as the tokens come back.
+    async answerCode({ email, code }) {
+      const { c, client: cl } = client();
+      const password = unusablePassword();
+      await cl.send(new c.ConfirmForgotPasswordCommand({ ClientId: clientId, Username: email, ConfirmationCode: code, Password: password }));
+      return tokens(await cl.send(new c.InitiateAuthCommand({ AuthFlow: 'USER_AUTH', ClientId: clientId, AuthParameters: { USERNAME: email, PREFERRED_CHALLENGE: 'PASSWORD', PASSWORD: password } })));
     },
     async refresh(refreshToken) {
       const { c, client: cl } = client();
@@ -618,6 +671,12 @@ function cognitoClient({ region, poolId, clientId, load = () => require('@aws-sd
     keys: () => fetchKeys(`${issuer}/.well-known/jwks.json`),
   };
 }
+
+/**
+ * A password nobody keeps: 32 random bytes, then one of each kind of character Cognito's default password policy asks
+ * for. It lives only inside one request.
+ */
+const unusablePassword = () => `${crypto.randomBytes(32).toString('base64url')}Aa1!`;
 
 /** The pool's public keys (JWKS), within 3 seconds. */
 async function getKeys(url) {
@@ -871,8 +930,53 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
       }));
       return (await more()) || (await first()) || more();
     },
-    // Takes back a count when no code went out (an address with no sign-in). The item goes with the last one, so a
-    // stranger's made-up addresses leave nothing in the table.
+    // The gap between two codes for one address: 0 when this one may go (and its time is kept), or how many
+    // milliseconds are left. It is kept on the address's count of the day, made just before.
+    async waitCode(hash, { at, gapMs }) {
+      const { db, client: c } = client();
+      try {
+        await c.send(new db.UpdateItemCommand({
+          TableName: table,
+          Key: codes(hash),
+          UpdateExpression: 'SET #at = :at',
+          ConditionExpression: 'attribute_not_exists(#at) OR #at <= :since',
+          ExpressionAttributeNames: { '#at': 'at' },
+          ExpressionAttributeValues: { ':at': { N: String(at) }, ':since': { N: String(at - gapMs) } },
+          ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+        }));
+        return 0;
+      } catch (err) {
+        if (!gone(err)) throw err;
+        return Math.max(1, Number(err.Item?.at?.N ?? at) + gapMs - at);
+      }
+    },
+    // When the address's last code was counted (waitCode), or null: the pool's triggers read it. Read strongly
+    // consistent, since it was written a moment ago.
+    async codeAt(hash) {
+      const { db, client: c } = client();
+      const out = await c.send(new db.QueryCommand({
+        TableName: table,
+        KeyConditionExpression: '#pk = :pk AND #sk = :sk',
+        ExpressionAttributeNames: { '#pk': 'pk', '#sk': 'sk' },
+        ExpressionAttributeValues: { ':pk': { S: 'codes' }, ':sk': { S: hash } },
+        ConsistentRead: true,
+        Limit: 1,
+      }));
+      const at = out.Items?.[0]?.at?.N;
+      return at === undefined ? null : Number(at);
+    },
+    // The count at its cap for the rest of the day: Cognito said its own emails are used up.
+    async fillCode(hash, { day, max }) {
+      const { db, client: c } = client();
+      await c.send(new db.UpdateItemCommand({
+        TableName: table,
+        Key: codes(hash),
+        UpdateExpression: 'SET #day = :day, #n = :max',
+        ExpressionAttributeNames: CODE_NAMES,
+        ExpressionAttributeValues: { ':day': { S: day }, ':max': { N: String(max) } },
+      }));
+    },
+    // Takes back a count when no code went out. The item goes with the last one, so it leaves nothing in the table.
     async uncountCode(hash, { day }) {
       const { db } = client();
       const values = { ':one': { N: '1' }, ':day': { S: day } };
@@ -891,12 +995,57 @@ function dynamoStore({ table, region, load = () => require('@aws-sdk/client-dyna
 
 // ---- Lambda -------------------------------------------------------------------------------------------------------
 
+// ---- The user pool's triggers -------------------------------------------------------------------------------------
+
+/**
+ * The pool's two Lambda triggers, run by a function of their own (the module's `triggers`) from this same file.
+ * Sign-up (PreSignUp_SignUp): a new address is confirmed at once, its email marked as verified, and Cognito sends no
+ * email of its own; the sign-in code that follows proves the address. The code's email (CustomMessage_ForgotPassword)
+ * reads as a sign-in code. Any other event passes as Cognito sent it.
+ *
+ * Both go ahead only for an address the app counted a moment ago (its code's time, kept by waitCode). The app client's
+ * calls are public, so without this anyone could sign up addresses, or have Cognito email codes, straight through
+ * Cognito, past the app's caps. A refusal here stops the call: Cognito sends nothing.
+ */
+const TRIGGER_WINDOW_MS = 2 * 60_000;
+function createTrigger({ store, now = () => Date.now() }) {
+  async function counted(event) {
+    const email = String(event?.request?.userAttributes?.email ?? '').trim().toLowerCase();
+    const at = email ? await store.codeAt(crypto.createHash('sha256').update(email).digest('base64url')) : null;
+    if (!(at !== null && at <= now() + 5_000 && now() - at <= TRIGGER_WINDOW_MS)) throw new Error('Sign-in goes through the notes page.');
+  }
+  return async (event) => {
+    const source = event?.triggerSource;
+    if (source === 'PreSignUp_SignUp') {
+      await counted(event);
+      event.response = { ...event.response, autoConfirmUser: true, autoVerifyEmail: true };
+    } else if (source === 'CustomMessage_ForgotPassword') {
+      await counted(event);
+      event.response = { ...event.response, ...codeEmail(event.request?.codeParameter ?? '{####}') };
+    }
+    return event;
+  };
+}
+
+/** The sign-in code's email: the code, and how long it works. `code` is Cognito's placeholder, which it fills in. */
+function codeEmail(code) {
+  return {
+    emailSubject: 'Your Shared Notes sign-in code',
+    emailMessage: `<p>Your sign-in code:</p><p style="font-size:24px;font-weight:600;letter-spacing:2px">${code}</p><p>It works for ${CODE_HOURS} hour.</p>`,
+  };
+}
+
 let app = null;
+let onTrigger = null;
 exports.handler = (event, context) => (app ??= createApp()).handle(event, context);
+exports.trigger = (event) => (onTrigger ??= createTrigger({ store: dynamoStore({ table: process.env.TABLE_NAME, region: process.env.AWS_REGION }) }))(event);
+exports.createTrigger = createTrigger;
+exports.codeEmail = codeEmail;
+exports.emailDay = emailDay;
 exports.createApp = createApp;
 exports.dynamoStore = dynamoStore;
 exports.cognitoClient = cognitoClient;
 exports.accessVerifier = accessVerifier;
 exports.accessPortal = accessPortal;
 exports.PORTAL_REGIONS = PORTAL_REGIONS;
-exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, CODES_PER_DAY, MAX_EMAIL, MAX_TOKEN, KEYS_REREAD_MS, CLOCK_SKEW_S, PORTAL_WAIT_MS };
+exports.limits = { MAX_TEXT, MAX_AUTHOR, MAX_BODY_BYTES, MAX_NOTES, PAGE_SIZE, EXPORT_PAGE, CODES_PER_DAY, CODE_GAP_S, EMAILS_PER_DAY, DAY_STARTS_UTC_HOUR, CODE_HOURS, MAX_EMAIL, MAX_TOKEN, KEYS_REREAD_MS, CLOCK_SKEW_S, PORTAL_WAIT_MS };

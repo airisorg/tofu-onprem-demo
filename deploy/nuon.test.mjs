@@ -112,45 +112,21 @@ test('each component builds from the git branch the app branch tracks, and gets 
   }
 });
 
-test('the setup stack makes the sign-in sender from the installer\'s admin email, tagged for the install, and deleting the stack deletes it', () => {
-  // Nuon runs each custom stack inside its setup stack, after its own network and runner stacks: AWS emails the admin
-  // the sender's link while they are still in the AWS console, before the module's deploy, which only checks for it.
-  const stacks = nuon('stack.toml').custom_nested_stacks;
-  assert.deepEqual(stacks.map((s) => [s.name, s.template_url, s.index]), [['sign_in_sender', './cloudformation/sign-in-sender.json', 0]]);
-  const [sender] = stacks;
-  // Nuon fills parameters in before the customer creates the stack: only the install's inputs and id exist then.
-  assert.deepEqual(sender.parameters, { AdminEmail: '{{.nuon.install.inputs.admin_email}}' });
-  assert.ok(nuon('inputs.toml').input.some((i) => i.name === 'admin_email' && i.required === true), 'the installer asks for admin_email');
-  assert.ok(nuon('branch.toml').run.paths.some((p) => glob(p, 'deploy/nuon/cloudformation/sign-in-sender.json')), 'a change to the template starts a run');
-
-  const t = JSON.parse(read('./nuon/cloudformation/sign-in-sender.json'));
-  assert.equal(t.AWSTemplateFormatVersion, '2010-09-09');
-  // NuonInstallID is one of Nuon's own parameters: it fills it in because the template declares it.
-  assert.deepEqual(Object.keys(t.Parameters).sort(), ['AdminEmail', 'NuonInstallID']);
-  // The same address rule as the module's variable, so a bad address fails the stack, not the deploy that comes later.
-  const rule = /variable "admin_email" \{[\s\S]*?can\(regex\("(.+)", var\.admin_email\)\)/.exec(read('./nuon/terraform/variables.tf'))[1].replaceAll('\\\\', '\\');
-  assert.equal(t.Parameters.AdminEmail.AllowedPattern, rule);
-  assert.deepEqual(Object.keys(t.Resources), ['SignInSender']);
-  const r = t.Resources.SignInSender;
-  assert.equal(r.Type, 'AWS::SES::EmailIdentity');
-  assert.deepEqual(r.Properties.EmailIdentity, { Ref: 'AdminEmail' });
-  // Deleting the setup stack, or replacing the sender, deletes the old one: removal leaves no sender behind.
-  assert.equal(r.DeletionPolicy, 'Delete');
-  assert.equal(r.UpdateReplacePolicy, 'Delete');
-  // Tagged as the module's parts are, so the roles' reads that go by the install's tag still find it.
-  assert.deepEqual(r.Properties.Tags, [{ Key: 'install.nuon.co/id', Value: { Ref: 'NuonInstallID' } }, { Key: 'app', Value: 'shared-notes' }]);
-  assert.deepEqual(Object.keys(r.Properties).sort(), ['EmailIdentity', 'Tags']);
-});
-
-test('no role the setup stack makes may create, change or delete the sign-in sender: the stack owns it; they may only read it, by the install\'s tag', () => {
+test('sign-in needs no setup: the setup stack makes nothing of its own, the installer asks for no email, and no role may touch SES or make Cognito\'s email role', () => {
+  // Cognito's own email sends the codes, so nothing waits for a person to confirm an address.
+  assert.equal(nuon('stack.toml').custom_nested_stacks, undefined);
+  assert.ok(!existsSync(new URL('./nuon/cloudformation', import.meta.url)), 'no template of its own');
+  assert.deepEqual(nuon('inputs.toml').input.map((i) => i.name), ['team_name']);
   for (const file of ['manage.json', 'teardown.json', 'boundary.json', 'create-app-boundary.json']) {
     for (const s of policy(file).Statement) {
-      for (const action of list(s.Action).filter((a) => a.startsWith('ses:'))) {
-        assert.ok(['ses:GetEmailIdentity', 'ses:ListTagsForResource'].includes(action), `${file}: ${action}`);
-        assert.deepEqual(s.Condition, { StringEquals: { 'aws:ResourceTag/install.nuon.co/id': INSTALL } }, `${file}: ${action}`);
-      }
+      for (const action of list(s.Action)) assert.ok(!action.startsWith('ses:') && action !== 'iam:CreateServiceLinkedRole', `${file}: ${action}`);
+      // Nobody is added by hand any more: the roles make, read, change and delete no person in the pool.
+      for (const action of list(s.Action)) assert.ok(!/^cognito-idp:Admin/.test(action), `${file}: ${action}`);
     }
   }
+  const installer = JSON.parse(read('./nuon/installer.json'));
+  assert.equal(installer.post_install_markdown, "## Shared Notes is running\n\nOpen the notes page from this install's outputs (`app_url`).\n\nAnyone with the link can sign in with their email and gets a code.");
+  assert.ok(!/SES|sandbox|user pool|add their email/i.test(installer.post_install_markdown));
 });
 
 test('the roles Nuon makes hold no AdministratorAccess, only this install\'s parts, and nothing beyond their boundary', () => {

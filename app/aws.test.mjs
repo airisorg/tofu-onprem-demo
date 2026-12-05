@@ -2,12 +2,13 @@
 // access portal. Small stand-ins for the AWS SDK record each request; the DynamoDB one behaves like one table, so the
 // requests' exact shape is checked without AWS.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { localCognito } from './local.mjs';
 
 const require = createRequire(import.meta.url);
-const { createApp, dynamoStore, cognitoClient, accessPortal, PORTAL_REGIONS, limits } = require('./server.js');
+const { createApp, createTrigger, dynamoStore, cognitoClient, accessPortal, PORTAL_REGIONS, limits } = require('./server.js');
 const { ANSWER_BYTES, ITEM_BYTES, JSON_GROWTH, TIMEOUT_SECONDS } = await import('../deploy/cost.mjs');
 
 /**
@@ -46,6 +47,8 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
       case 'attribute_not_exists(sk) OR #day <> :day': return !item || item.day?.S !== values[':day'].S;
       case '#day = :day AND #n = :one': return item?.day?.S === values[':day'].S && Number(item.n.N) === Number(values[':one'].N);
       case '#day = :day AND #n > :one': return item?.day?.S === values[':day'].S && Number(item.n.N) > Number(values[':one'].N);
+      // The gap between an address's two codes.
+      case 'attribute_not_exists(#at) OR #at <= :since': return !item?.at || Number(item.at.N) <= Number(values[':since'].N);
       default: throw new Error(`unexpected condition ${expression}`);
     }
   };
@@ -81,7 +84,8 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
         sent.push({ name, input: structuredClone(input) });
         switch (name) {
           case 'Query': {
-            const all = [...items.values()].filter((i) => i.pk.S === input.ExpressionAttributeValues[':pk'].S)
+            const sk = input.ExpressionAttributeValues[':sk']?.S;
+            const all = [...items.values()].filter((i) => i.pk.S === input.ExpressionAttributeValues[':pk'].S && (sk === undefined || i.sk.S === sk))
               .sort((a, b) => (a.sk.S < b.sk.S ? -1 : 1));
             if (input.ScanIndexForward === false) all.reverse();
             // DynamoDB starts just past the key, in the query's order, whether or not an item still has it.
@@ -95,7 +99,10 @@ function fakeDynamo({ pageSize = Infinity } = {}) {
           }
           case 'UpdateItem': {
             const found = items.get(keyOf(input.Key));
-            if (!holds(input.ConditionExpression, found, input.ExpressionAttributeValues)) throw conditionFailed();
+            if (!holds(input.ConditionExpression, found, input.ExpressionAttributeValues)) {
+              // DynamoDB sends the item back with the refusal only when asked to.
+              throw Object.assign(conditionFailed(), input.ReturnValuesOnConditionCheckFailure === 'ALL_OLD' && found ? { Item: structuredClone(found) } : {});
+            }
             // As DynamoDB does, an update of an item that is not there makes it.
             const item = found ?? structuredClone(input.Key);
             const add = /^ADD (#\w+) (:\w+)$/.exec(input.UpdateExpression);
@@ -307,15 +314,12 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
   let clock = Date.UTC(2026, 10, 27, 12);
   const codes = [];
   const pool = localCognito({ region: 'us-east-2', poolId: 'us-east-2_AbCdEf123', clientId: '1example23456789abcdefghij', users: ['sample.teammate@example.com'], now: () => clock, send: (to, code) => codes.push(code) });
-  // Cognito's sign-in step may be as long as it allows (4,096 characters), and its username as long as 128.
-  const longest = { ...pool, startSignIn: async (email) => ({ ...(await pool.startSignIn(email)), username: 'u'.repeat(128) }) };
-  const step = { ...longest, startSignIn: async (email) => { const s = await longest.startSignIn(email); return { ...s, session: s.session.padEnd(4096, 'A') }; } };
   const app = createApp({
     env: { AWS_REGION: 'us-east-2', TABLE_NAME: 't', AWS_LAMBDA_FUNCTION_NAME: 'shared-notes-app', TEAM_NAME: 'n'.repeat(200), USER_POOL_ID: 'us-east-2_AbCdEf123' },
     store: dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk }),
     now: () => clock,
     log: () => {},
-    cognito: step,
+    cognito: pool,
     portal: async () => 'https://d-1234567890.awsapps.com/start', // every portal's address is this long
   });
   let token;
@@ -336,15 +340,21 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     }, { invokedFunctionArn: 'arn:aws:lambda:us-east-2:123456789012:function:shared-notes-app' });
     return out;
   };
-  // Sign-in, as the page does it, with the longest sign-in step Cognito may give: every answer fits too.
-  const asked = await call('POST', '/api/sign-in', { email: 'sample.teammate@example.com' });
+  // Sign-in, as the page does it, with the longest address there may be (254 characters), whose sign-in step is the
+  // longest: every answer fits too.
+  const longest = `${'a'.repeat(64)}@${'b'.repeat(185)}.com`;
+  assert.equal(longest.length, limits.MAX_EMAIL);
+  const asked = await call('POST', '/api/sign-in', { email: longest });
+  assert.equal(asked.statusCode, 200);
   assert.ok(wire(asked) <= ANSWER_BYTES, `sign-in: ${wire(asked)} bytes`);
-  const started = await call('POST', '/api/session', { challenge: JSON.parse(asked.body).challenge, code: '00000000' });
-  assert.equal(started.statusCode, 401, 'the long step reads as Cognito\'s own, which the stand-in does not know');
-  const real = createApp({ env: { AWS_REGION: 'us-east-2', USER_POOL_ID: 'us-east-2_AbCdEf123' }, store: dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk }), now: () => clock, log: () => {}, cognito: pool });
-  const realCall = (path, body) => real.handle({ version: '2.0', routeKey: '$default', rawPath: path, rawQueryString: '', headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }, requestContext: { domainName: host, http: { method: 'POST', path, sourceIp: '198.51.100.20' } }, body: JSON.stringify(body), isBase64Encoded: false }, {});
-  const askedReal = await realCall('/api/sign-in', { email: 'sample.teammate@example.com' });
-  const signedIn = await realCall('/api/session', { challenge: JSON.parse(askedReal.body).challenge, code: codes.at(-1) });
+  const wrong = await call('POST', '/api/session', { challenge: JSON.parse(asked.body).challenge, code: codes.at(-1) === '000000' ? '000001' : '000000' });
+  assert.equal(wrong.statusCode, 401);
+  assert.ok(wire(wrong) <= ANSWER_BYTES, `wrong code: ${wire(wrong)} bytes`);
+  const askedAgain = await call('POST', '/api/sign-in', { email: longest });
+  assert.equal(askedAgain.statusCode, 429, 'the gap between two codes');
+  assert.ok(wire(askedAgain) <= ANSWER_BYTES, `wait: ${wire(askedAgain)} bytes`);
+  const askedReal = await call('POST', '/api/sign-in', { email: 'sample.teammate@example.com' });
+  const signedIn = await call('POST', '/api/session', { challenge: JSON.parse(askedReal.body).challenge, code: codes.at(-1) });
   assert.equal(signedIn.statusCode, 200);
   assert.ok(wire(signedIn) <= ANSWER_BYTES, `session: ${wire(signedIn)} bytes`);
   ({ access: token, refresh } = JSON.parse(signedIn.body).tokens);
@@ -362,7 +372,6 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
     statuses.push(out.statusCode);
     assert.ok(wire(out) <= ANSWER_BYTES, `${method} ${path}: ${wire(out)} bytes`);
   }
-  // An address with no sign-in is answered as one with a sign-in (Cognito does not say who is in the pool).
   assert.deepEqual(statuses, [200, 200, 200, 200, 200, 200, 200, 200, 404, 404, 405, 400, 413, 404, 404, 200, 200, 204]);
 
   // The most bytes a character takes in the table is 4 (an emoji). In JSON a quote mark, a backslash, a tab or a line
@@ -429,42 +438,130 @@ test('the Cognito client makes the calls AWS documents, to its own pool and app 
   const answers = [];
   const command = (name) => class { constructor(input) { this.name = name; this.input = input; } };
   const sdk = {
+    SignUpCommand: command('SignUp'),
+    ForgotPasswordCommand: command('ForgotPassword'),
+    ConfirmForgotPasswordCommand: command('ConfirmForgotPassword'),
     InitiateAuthCommand: command('InitiateAuth'),
-    RespondToAuthChallengeCommand: command('RespondToAuthChallenge'),
     RevokeTokenCommand: command('RevokeToken'),
     CognitoIdentityProviderClient: class {
       constructor(config) { clients += 1; this.config = config; }
-      async send(cmd) { sent.push({ region: this.config.region, name: cmd.name, input: structuredClone(cmd.input) }); return answers.shift(); }
+      async send(cmd) {
+        sent.push({ region: this.config.region, name: cmd.name, input: structuredClone(cmd.input) });
+        const next = answers.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      }
     },
   };
   const fetched = [];
   const cognito = cognitoClient({ region: 'us-east-2', poolId: 'us-east-2_AbCdEf123', clientId: '1example23456789abcdefghij', load: () => sdk, fetchKeys: async (url) => { fetched.push(url); return []; } });
   assert.equal(cognito.issuer, 'https://cognito-idp.us-east-2.amazonaws.com/us-east-2_AbCdEf123');
   assert.equal(cognito.clientId, '1example23456789abcdefghij');
+  const EMAIL = 'sample.teammate@example.com';
 
-  answers.push({ ChallengeName: 'EMAIL_OTP', Session: 'sample-session-'.padEnd(40, 'x'), ChallengeParameters: { USERNAME: 'sample-sub-0001', CODE_DELIVERY_DELIVERY_MEDIUM: 'EMAIL', CODE_DELIVERY_DESTINATION: 's***@e***' } });
-  assert.deepEqual(await cognito.startSignIn('sample.teammate@example.com'), { session: 'sample-session-'.padEnd(40, 'x'), username: 'sample-sub-0001', to: 's***@e***' });
+  answers.push({ UserConfirmed: true, UserSub: 'sample-sub-0001' });
+  await cognito.signUp(EMAIL);
+  // An address already in the pool is left as it is; any other refusal is passed on.
+  answers.push(Object.assign(new Error('An account with the given email already exists.'), { name: 'UsernameExistsException' }));
+  await cognito.signUp(EMAIL);
+  answers.push(Object.assign(new Error('internal'), { name: 'InternalErrorException' }));
+  await assert.rejects(cognito.signUp(EMAIL), { name: 'InternalErrorException' });
+  answers.push({ CodeDeliveryDetails: { AttributeName: 'email', DeliveryMedium: 'EMAIL', Destination: 's***@e***' } });
+  await cognito.sendCode(EMAIL);
+  answers.push({});
   answers.push({ AuthenticationResult: { AccessToken: 'sample-access', RefreshToken: 'sample-refresh', IdToken: 'sample-id', ExpiresIn: 3600, TokenType: 'Bearer' }, ChallengeParameters: {} });
-  assert.deepEqual(await cognito.answerCode({ username: 'sample-sub-0001', session: 'sample-session-'.padEnd(40, 'x'), code: '12345678' }), { access: 'sample-access', refresh: 'sample-refresh', expiresIn: 3600 }, 'the ID token is not kept');
+  assert.deepEqual(await cognito.answerCode({ email: EMAIL, code: '123456' }), { access: 'sample-access', refresh: 'sample-refresh', expiresIn: 3600 }, 'the ID token is not kept');
   answers.push({ AuthenticationResult: { AccessToken: 'sample-access-2', IdToken: 'sample-id-2', ExpiresIn: 3600, TokenType: 'Bearer' } });
   assert.deepEqual(await cognito.refresh('sample-refresh'), { access: 'sample-access-2', refresh: undefined, expiresIn: 3600 });
   answers.push({});
   await cognito.revoke('sample-refresh');
-  assert.deepEqual(sent, [
-    { region: 'us-east-2', name: 'InitiateAuth', input: { AuthFlow: 'USER_AUTH', ClientId: '1example23456789abcdefghij', AuthParameters: { USERNAME: 'sample.teammate@example.com', PREFERRED_CHALLENGE: 'EMAIL_OTP' } } },
-    { region: 'us-east-2', name: 'RespondToAuthChallenge', input: { ClientId: '1example23456789abcdefghij', ChallengeName: 'EMAIL_OTP', Session: 'sample-session-'.padEnd(40, 'x'), ChallengeResponses: { USERNAME: 'sample-sub-0001', EMAIL_OTP_CODE: '12345678' } } },
+
+  // The passwords: each a fresh one nobody keeps, long and of every kind of character Cognito's policy asks for. The
+  // one the code sets is the one the sign-in uses, in the same request.
+  const passwords = sent.filter((c) => c.input.Password || c.input.AuthParameters?.PASSWORD).map((c) => c.input.Password ?? c.input.AuthParameters.PASSWORD);
+  assert.equal(passwords.length, 5);
+  for (const p of passwords) assert.match(p, /^[A-Za-z0-9_-]{43}Aa1!$/);
+  assert.equal(new Set(passwords.slice(0, 3)).size, 3, 'each sign-up its own');
+  assert.equal(passwords[3], passwords[4], 'the reset and the sign-in share one');
+  const P = '<password>';
+  const hide = (c) => JSON.parse(JSON.stringify(c).replace(/"[A-Za-z0-9_-]{43}Aa1!"/g, `"${P}"`));
+  assert.deepEqual(sent.map(hide), [
+    ...Array(3).fill({ region: 'us-east-2', name: 'SignUp', input: { ClientId: '1example23456789abcdefghij', Username: EMAIL, Password: P, UserAttributes: [{ Name: 'email', Value: EMAIL }] } }),
+    { region: 'us-east-2', name: 'ForgotPassword', input: { ClientId: '1example23456789abcdefghij', Username: EMAIL } },
+    { region: 'us-east-2', name: 'ConfirmForgotPassword', input: { ClientId: '1example23456789abcdefghij', Username: EMAIL, ConfirmationCode: '123456', Password: P } },
+    { region: 'us-east-2', name: 'InitiateAuth', input: { AuthFlow: 'USER_AUTH', ClientId: '1example23456789abcdefghij', AuthParameters: { USERNAME: EMAIL, PREFERRED_CHALLENGE: 'PASSWORD', PASSWORD: P } } },
     { region: 'us-east-2', name: 'InitiateAuth', input: { AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: '1example23456789abcdefghij', AuthParameters: { REFRESH_TOKEN: 'sample-refresh' } } },
     { region: 'us-east-2', name: 'RevokeToken', input: { ClientId: '1example23456789abcdefghij', Token: 'sample-refresh' } },
   ]);
   assert.equal(clients, 1);
-  // Any answer but an emailed code, or after the code anything but tokens, cannot finish this sign-in.
-  answers.push({ ChallengeName: 'SELECT_CHALLENGE', Session: 'sample-session-'.padEnd(40, 'y'), AvailableChallenges: ['PASSWORD'] });
-  await assert.rejects(cognito.startSignIn('sample.teammate@example.com'), { name: 'NoEmailCode' });
-  answers.push({ ChallengeName: 'NEW_PASSWORD_REQUIRED', Session: 'sample-session-'.padEnd(40, 'z') });
-  await assert.rejects(cognito.answerCode({ username: 'u', session: 's'.repeat(40), code: '12345678' }), { name: 'NotAuthorizedException' });
+  // After the code, anything but tokens cannot finish this sign-in.
+  answers.push({});
+  answers.push({ ChallengeName: 'SELECT_CHALLENGE', Session: 'sample-session-'.padEnd(40, 'z'), AvailableChallenges: ['PASSWORD'] });
+  await assert.rejects(cognito.answerCode({ email: EMAIL, code: '123456' }), { name: 'NotAuthorizedException' });
+  // A wrong code stops before the sign-in.
+  const before = sent.length;
+  answers.push(Object.assign(new Error('Invalid verification code provided, please try again.'), { name: 'CodeMismatchException' }));
+  await assert.rejects(cognito.answerCode({ email: EMAIL, code: '000000' }), { name: 'CodeMismatchException' });
+  assert.equal(sent.length, before + 1);
   // The pool's public keys, at its issuer's own address.
   await cognito.keys();
   assert.deepEqual(fetched, ['https://cognito-idp.us-east-2.amazonaws.com/us-east-2_AbCdEf123/.well-known/jwks.json']);
+});
+
+test('the pool\'s triggers: a sign-up is confirmed with its email marked verified, and the code\'s email reads as a sign-in code', async () => {
+  const fake = fakeDynamo();
+  const store = dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk });
+  let clock = Date.UTC(2026, 12 - 1, 5, 18);
+  const trigger = createTrigger({ store, now: () => clock });
+  const EMAIL = 'sample.teammate@example.com';
+  const hash = createHash('sha256').update(EMAIL).digest('base64url');
+  // The app counts the address, and keeps its code's time, just before it asks Cognito.
+  await store.countCode(hash, { day: '2026-12-05', max: 10 });
+  await store.waitCode(hash, { at: clock, gapMs: 60_000 });
+  const signUp = await trigger({ triggerSource: 'PreSignUp_SignUp', userName: 'sample-sub-0001', request: { userAttributes: { email: 'Sample.Teammate@example.com' } }, response: { autoConfirmUser: false, autoVerifyEmail: false, autoVerifyPhone: false } });
+  assert.deepEqual(signUp.response, { autoConfirmUser: true, autoVerifyEmail: true, autoVerifyPhone: false });
+  const query = fake.sent.at(-1);
+  assert.deepEqual([query.name, query.input.KeyConditionExpression, query.input.ConsistentRead, query.input.ExpressionAttributeValues[':sk'].S], ['Query', '#pk = :pk AND #sk = :sk', true, hash], 'by the address\'s hash, never the address');
+  const ask = () => trigger({ triggerSource: 'CustomMessage_ForgotPassword', request: { codeParameter: '{####}', userAttributes: { email: EMAIL } }, response: { smsMessage: null, emailMessage: null, emailSubject: null } });
+  const message = await ask();
+  assert.equal(message.response.emailSubject, 'Your Shared Notes sign-in code');
+  assert.ok(message.response.emailMessage.includes('{####}'), 'Cognito fills in the code');
+  assert.match(message.response.emailMessage, /It works for 1 hour\./);
+  assert.equal(limits.CODE_HOURS, 1, "Cognito's own hour for this code (its quotas page)");
+  for (const text of [message.response.emailSubject, message.response.emailMessage]) assert.ok(!/password|reset/i.test(text), text);
+  // Straight through Cognito, past the app: an address it never counted, or counted long ago, gets no sign-up and no
+  // email. Cognito stops the call when a trigger throws.
+  clock += 2 * 60_000 + 1;
+  await assert.rejects(ask(), /Sign-in goes through the notes page/);
+  for (const email of ['someone.else@example.com', '']) {
+    for (const triggerSource of ['PreSignUp_SignUp', 'CustomMessage_ForgotPassword']) {
+      await assert.rejects(trigger({ triggerSource, request: { codeParameter: '{####}', userAttributes: { email } }, response: {} }), /Sign-in goes through the notes page/, `${triggerSource} ${email}`);
+    }
+  }
+  // Anything else passes as Cognito sent it: an admin's sign-up, another message.
+  for (const triggerSource of ['PreSignUp_AdminCreateUser', 'PreSignUp_ExternalProvider', 'CustomMessage_SignUp', 'CustomMessage_AdminCreateUser']) {
+    const event = { triggerSource, request: {}, response: { autoConfirmUser: false } };
+    assert.deepEqual(await trigger(structuredClone(event)), event, triggerSource);
+  }
+});
+
+test('the store keeps the gap between two codes for one address, says how long is left, and fills the day\'s count when told', async () => {
+  const fake = fakeDynamo();
+  const store = dynamoStore({ table: 't', region: 'us-east-2', load: () => fake.sdk });
+  const hash = 'sample-address-hash-0000000000000000000000';
+  const day = '2026-12-05';
+  await store.countCode(hash, { day, max: 10 });
+  assert.equal(await store.waitCode(hash, { at: 1_000_000, gapMs: 60_000 }), 0, 'the first may go');
+  assert.equal(fake.items.get(`codes|${hash}`).at.N, '1000000');
+  const sent = fake.sent.at(-1).input;
+  assert.deepEqual([sent.UpdateExpression, sent.ConditionExpression, sent.ReturnValuesOnConditionCheckFailure], ['SET #at = :at', 'attribute_not_exists(#at) OR #at <= :since', 'ALL_OLD']);
+  assert.equal(await store.waitCode(hash, { at: 1_018_000, gapMs: 60_000 }), 42_000, '42 seconds left');
+  assert.equal(fake.items.get(`codes|${hash}`).at.N, '1000000', 'and the time kept is the first');
+  assert.equal(await store.waitCode(hash, { at: 1_060_000, gapMs: 60_000 }), 0, 'a minute on');
+  // The day's count at its cap: the next is refused.
+  await store.fillCode('all', { day, max: 45 });
+  assert.equal(await store.countCode('all', { day, max: 45 }), false);
+  assert.equal(await store.countCode('all', { day: '2026-12-06', max: 45 }), true, 'a new day starts again');
 });
 
 /**

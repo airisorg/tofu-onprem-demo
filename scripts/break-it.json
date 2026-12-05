@@ -327,8 +327,8 @@
   {
     "name": "export: a note's text goes in as it is, so it can fake notes, links, images and HTML",
     "file": "app/server.js",
-    "from": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
-    "to": "  return `\\n---\\n\\n**${by.join(' \u00b7 ')}**\\n\\n${n.text}\\n`;"
+    "from": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${fence}text\\n${n.text}\\n${fence}\\n`;",
+    "to": "  return `\\n---\\n\\n**${by.join(' · ')}**\\n\\n${n.text}\\n`;"
   },
   {
     "name": "export: the fence is three backticks, whatever runs of them the note holds",
@@ -343,22 +343,16 @@
     "to": "n.author || 'No name'"
   },
   {
-    "name": "the module takes any text as the admin's email",
-    "file": "deploy/nuon/terraform/variables.tf",
-    "from": "^[A-Za-z0-9._%+'-]{1,64}@",
-    "to": "^.+@"
-  },
-  {
     "name": "the local server dies on a request it cannot read",
     "file": "app/local.mjs",
     "from": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n      } catch {",
     "to": "      let out;\n      try {\n        out = await app.handle(toEvent(req, Buffer.concat(chunks)), {});\n        throw new Error(\"the server stopped\");\n      } catch {"
   },
   {
-    "name": "the sign-in hint sends the AWS admin to the AWS admin",
+    "name": "the sign-in page tells people to ask an admin",
     "file": "app/page/index.html",
-    "from": "Not added yet? Whoever set up Shared notes in your AWS account adds people in Amazon Cognito.",
-    "to": "Not added yet? Your AWS admin adds people in Amazon Cognito."
+    "from": "<p class=\"hint\">Everyone who signs in sees the same notes.</p>",
+    "to": "<p class=\"hint\">Not added yet? Ask your AWS admin.</p>"
   },
   {
     "name": "an export note always takes a backtick fence, so 4,000 backticks triple its size",
@@ -489,20 +483,20 @@
   {
     "name": "a code that never went out is still counted",
     "file": "app/server.js",
-    "from": "await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));",
-    "to": ""
+    "from": "        // No code went out, so none is counted.\n        await timed(r.trace, 'dynamodb', () => store.uncountCode(key, { day }));",
+    "to": "        // No code went out, so none is counted."
   },
   {
     "name": "a wrong code is answered as a signed-in session",
     "file": "app/server.js",
-    "from": "if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE);",
+    "from": "if (err?.name === 'CodeMismatchException') throw new Refusal(401, WRONG_CODE, {}, { reason: 'wrong' });",
     "to": "if (err?.name === 'CodeMismatchException') return json(200, { ...session(), tokens: { access: 'x', refresh: 'y', expiresIn: 3600 } });"
   },
   {
     "name": "an expired code is answered as a signed-in session",
     "file": "app/server.js",
-    "from": "if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) throw new Refusal(401, OLD_CODE);",
-    "to": "if (['ExpiredCodeException', 'NotAuthorizedException'].includes(err?.name)) return json(200, { ...session(), tokens: { access: 'x', refresh: 'y', expiresIn: 3600 } });"
+    "from": "if (['ExpiredCodeException', 'NotAuthorizedException', 'UserNotFoundException'].includes(err?.name)) throw new Refusal(401, OLD_CODE, {}, { reason: 'expired' });",
+    "to": "if (['ExpiredCodeException', 'NotAuthorizedException', 'UserNotFoundException'].includes(err?.name)) return json(200, { ...session(), tokens: { access: 'x', refresh: 'y', expiresIn: 3600 } });"
   },
   {
     "name": "an email address is taken as it comes, spaces and all",
@@ -519,32 +513,14 @@
   {
     "name": "a sign-in step may be left out of the answer",
     "file": "app/server.js",
-    "from": "return json(200, { challenge: packChallenge(started), to: maskEmail(address) });",
-    "to": "return json(200, { to: maskEmail(address) });"
-  },
-  {
-    "name": "the Cognito session and user are handed to the page as they are",
-    "file": "app/server.js",
-    "from": "return json(200, { challenge: packChallenge(started), to: maskEmail(address) });",
-    "to": "return json(200, { challenge: packChallenge(started), to: maskEmail(address), session: started.session, username: started.username });"
+    "from": "return json(200, { challenge: packChallenge(address), to: maskEmail(address), retryAt:",
+    "to": "return json(200, { to: maskEmail(address), retryAt:"
   },
   {
     "name": "the tokens come back outside the session answer",
     "file": "app/server.js",
     "from": "return json(200, { ...session(), tokens: { access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn } });",
     "to": "return json(200, { ...session(), access: tokens.access, refresh: tokens.refresh, expiresIn: tokens.expiresIn });"
-  },
-  {
-    "name": "a sign-in Cognito sends no email code for goes ahead anyway",
-    "file": "app/server.js",
-    "from": "if (out.ChallengeName !== 'EMAIL_OTP' || !out.Session) throw",
-    "to": "if (!out.Session) throw"
-  },
-  {
-    "name": "a sign-in step that cannot be read is sent to Cognito",
-    "file": "app/server.js",
-    "from": "if (!step) throw new Refusal(401, OLD_CODE);",
-    "to": ""
   },
   {
     "name": "the log carries the email address",
@@ -603,38 +579,8 @@
   {
     "name": "a wrong code stays in the field",
     "file": "app/page/notes.js",
-    "from": "      $('input', form).value = '';\n      btn.disabled = false;",
-    "to": "      btn.disabled = false;"
-  },
-  {
-    "name": "the ceilings leave out the first deploy's wait for the link",
-    "file": "deploy/cost.mjs",
-    "from": "    setupWait: setupWait(p).usd,\n",
-    "to": ""
-  },
-  {
-    "name": "an address that gets no code is told so, unlike one that gets a code",
-    "file": "app/server.js",
-    "from": "        if (!NO_CODE.includes(err?.name)) throw err;\n",
-    "to": "        if (!NO_CODE.includes(err?.name)) throw err;\n        throw new Refusal(403, NOT_INVITED);\n"
-  },
-  {
-    "name": "Cognito asking for a password reset is a server error",
-    "file": "app/server.js",
-    "from": "'PasswordResetRequiredException', ",
-    "to": ""
-  },
-  {
-    "name": "the answer names the address only as Cognito saw it, so it differs when no code went out",
-    "file": "app/server.js",
-    "from": "to: maskEmail(address) });",
-    "to": "to: started.to ?? null });"
-  },
-  {
-    "name": "the code step says a code went out when it may not have",
-    "file": "app/page/notes.js",
-    "from": "`If ${to} can sign in, we emailed it a code. It works for a few minutes.`",
-    "to": "`We emailed a code to ${to}. It works for a few minutes.`"
+    "from": "    } finally {\n      $('input', form).value = '';\n    }",
+    "to": "    } finally {\n    }"
   },
   {
     "name": "the AWS links do not say which account they open in",
@@ -653,12 +599,6 @@
     "file": "app/server.js",
     "from": "  const js = withoutCommentLines(source);\n",
     "to": "  const js = source;\n"
-  },
-  {
-    "name": "the made-up step is shorter than one with Cognito's own session",
-    "file": "app/server.js",
-    "from": "session: crypto.randomBytes(1206).toString('base64url') };",
-    "to": "session: crypto.randomBytes(33).toString('base64url') };"
   },
   {
     "name": "portal sham: a comment in the access portal lookup (harmless)",
@@ -820,12 +760,6 @@
     "to": "  description          = \"Shared notes app: its own logs and its own table, and the AWS access portal its links go through\"\n"
   },
   {
-    "name": "the setup wait's role loses its boundary",
-    "file": "deploy/nuon/terraform/main.tf",
-    "from": "  description          = \"Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs\"\n  permissions_boundary = aws_iam_policy.boundary.arn\n",
-    "to": "  description          = \"Shared notes setup: checks that the sign-in sender is confirmed, and writes its own logs\"\n"
-  },
-  {
     "name": "the boundary lets the app reach every table",
     "file": "deploy/nuon/terraform/main.tf",
     "from": "Resource = \"${local.arn}:dynamodb:${local.where}:table/${local.name}-notes\" },",
@@ -850,40 +784,16 @@
     "to": ""
   },
   {
-    "name": "anyone may sign themselves up",
+    "name": "only an admin may add people again",
     "file": "deploy/nuon/terraform/main.tf",
-    "from": "allow_admin_create_user_only = true",
-    "to": "allow_admin_create_user_only = false"
+    "from": "allow_admin_create_user_only = false",
+    "to": "allow_admin_create_user_only = true"
   },
   {
     "name": "the app client says which addresses exist",
     "file": "deploy/nuon/terraform/main.tf",
     "from": "prevent_user_existence_errors = \"ENABLED\"",
     "to": "prevent_user_existence_errors = \"LEGACY\""
-  },
-  {
-    "name": "the pool stops waiting for the sender",
-    "file": "deploy/nuon/terraform/main.tf",
-    "from": "  # Only once the AWS admin has opened the link AWS emailed them.\n  depends_on = [aws_lambda_invocation.sender_wait_3]\n",
-    "to": ""
-  },
-  {
-    "name": "the last wait run never fails",
-    "file": "deploy/nuon/terraform/main.tf",
-    "from": "identity = local.sender, last = true",
-    "to": "identity = local.sender, last = false"
-  },
-  {
-    "name": "the wait code hands on even on its last run",
-    "file": "deploy/sender-wait.js",
-    "from": "  if (!last) return { confirmed: false };",
-    "to": "  return { confirmed: false };"
-  },
-  {
-    "name": "the wait code checks once a second",
-    "file": "deploy/sender-wait.js",
-    "from": "const EVERY_MS = 10 * 1000;",
-    "to": "const EVERY_MS = 1000;"
   },
   {
     "name": "the Nuon config: the maintenance role may write a new version of the app's boundary",
@@ -942,8 +852,8 @@
   {
     "name": "the README's typical month drifts from the sums",
     "file": "README.md",
-    "from": "about $0.49 (mostly",
-    "to": "about $0.39 (mostly"
+    "from": "about $0.48 (mostly",
+    "to": "about $0.38 (mostly"
   },
   {
     "name": "the deploy may take only Nuon's default half hour",
@@ -952,76 +862,147 @@
     "to": "deploy_timeout    = \"30m\""
   },
   {
-    "name": "sham: a comment beside the setup stack's sign-in sender (harmless)",
-    "file": "deploy/nuon/stack.toml",
-    "from": "# deletes it. Nuon uploads the template",
-    "to": "# deletes it, too. Nuon uploads the template",
-    "harmless": true
+    "name": "the page's daily cap on sign-in emails is skipped",
+    "file": "app/server.js",
+    "from": "      if (!await timed(r.trace, 'dynamodb', () => store.countCode(POOL_KEY, { day, max: EMAILS_PER_DAY }))) {",
+    "to": "      if (false) {"
   },
   {
-    "name": "the Nuon config: the setup stack no longer makes the sign-in sender",
-    "file": "deploy/nuon/stack.toml",
-    "from": "[[custom_nested_stacks]]\nname         = \"sign_in_sender\"\ntemplate_url = \"./cloudformation/sign-in-sender.json\"\nindex        = 0\n\n[custom_nested_stacks.parameters]\nAdminEmail = \"{{.nuon.install.inputs.admin_email}}\"\n",
+    "name": "the minute between two codes for one address is skipped",
+    "file": "app/server.js",
+    "from": "      if (wait > 0) {",
+    "to": "      if (false) {"
+  },
+  {
+    "name": "the email day starts at midnight UTC, not when Cognito's own count does",
+    "file": "app/server.js",
+    "from": "const DAY_STARTS_UTC_HOUR = 9;",
+    "to": "const DAY_STARTS_UTC_HOUR = 0;"
+  },
+  {
+    "name": "Cognito's used-up refusal leaves the page's count open",
+    "file": "app/server.js",
+    "from": "            await timed(r.trace, 'dynamodb', () => store.fillCode(POOL_KEY, { day, max: EMAILS_PER_DAY }));\n",
     "to": ""
   },
   {
-    "name": "the Nuon config: the setup stack's sender is made from the team name",
-    "file": "deploy/nuon/stack.toml",
-    "from": "AdminEmail = \"{{.nuon.install.inputs.admin_email}}\"",
-    "to": "AdminEmail = \"{{.nuon.install.inputs.team_name}}\""
+    "name": "Cognito's hour-long limit for one address is read as the day's emails used up",
+    "file": "app/server.js",
+    "from": "          if (/daily|email limit/i.test(String(err.message))) {",
+    "to": "          if (true) {"
   },
   {
-    "name": "the sign-in sender stays behind when the setup stack is deleted",
-    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
-    "from": "\"DeletionPolicy\": \"Delete\"",
-    "to": "\"DeletionPolicy\": \"Retain\""
+    "name": "a trigger lets through an address the app never counted",
+    "file": "app/server.js",
+    "from": "    if (!(at !== null && at <= now() + 5_000 && now() - at <= TRIGGER_WINDOW_MS)) throw",
+    "to": "    if (false) throw"
   },
   {
-    "name": "the sign-in sender stays behind when the stack replaces it",
-    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
-    "from": "\"UpdateReplacePolicy\": \"Delete\"",
-    "to": "\"UpdateReplacePolicy\": \"Retain\""
+    "name": "a trigger lets through an address counted long ago",
+    "file": "app/server.js",
+    "from": "now() - at <= TRIGGER_WINDOW_MS",
+    "to": "now() - at <= 365 * 86_400_000"
   },
   {
-    "name": "the sign-in sender loses the install's tag",
-    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
-    "from": "{ \"Key\": \"install.nuon.co/id\", \"Value\": { \"Ref\": \"NuonInstallID\" } },\n",
+    "name": "the sign-up trigger leaves new people unconfirmed",
+    "file": "app/server.js",
+    "from": "autoConfirmUser: true, autoVerifyEmail: true",
+    "to": "autoConfirmUser: false, autoVerifyEmail: true"
+  },
+  {
+    "name": "the code's email reads as a password reset",
+    "file": "app/server.js",
+    "from": "emailSubject: 'Your Shared Notes sign-in code',",
+    "to": "emailSubject: 'Reset your password',"
+  },
+  {
+    "name": "the sign-in uses another password than the one the code set",
+    "file": "app/server.js",
+    "from": "PREFERRED_CHALLENGE: 'PASSWORD', PASSWORD: password }",
+    "to": "PREFERRED_CHALLENGE: 'PASSWORD', PASSWORD: unusablePassword() }"
+  },
+  {
+    "name": "an address already in the pool fails its sign-in",
+    "file": "app/server.js",
+    "from": "        if (err?.name !== 'UsernameExistsException') throw err;",
+    "to": "        throw err;"
+  },
+  {
+    "name": "the pool sends through SES again",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "email_sending_account = \"COGNITO_DEFAULT\"",
+    "to": "email_sending_account = \"DEVELOPER\""
+  },
+  {
+    "name": "the pool drops its sign-up trigger",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "    pre_sign_up    = aws_lambda_function.triggers.arn\n",
     "to": ""
   },
   {
-    "name": "the setup stack takes any address the module would refuse",
-    "file": "deploy/nuon/cloudformation/sign-in-sender.json",
-    "from": "\"AllowedPattern\": \"^[A-Za-z0-9._%+'-]{1,64}@",
-    "to": "\"AllowedPattern\": \"^[^@]{1,64}@"
-  },
-  {
-    "name": "the module makes the sign-in sender again, beside the setup stack's",
+    "name": "the pool lets an admin reset accounts too",
     "file": "deploy/nuon/terraform/main.tf",
-    "from": "resource \"aws_cloudwatch_log_group\" \"sender_wait\" {",
-    "to": "resource \"aws_sesv2_email_identity\" \"sender\" {\n  email_identity = var.admin_email\n}\n\nresource \"aws_cloudwatch_log_group\" \"sender_wait\" {"
+    "from": "name     = \"verified_email\"\n      priority = 1\n    }",
+    "to": "name     = \"verified_email\"\n      priority = 1\n    }\n    recovery_mechanism {\n      name     = \"admin_only\"\n      priority = 2\n    }"
   },
   {
-    "name": "the pool sends from any address in the account",
+    "name": "the triggers may write the table",
     "file": "deploy/nuon/terraform/main.tf",
-    "from": "    source_arn            = local.sender_arn",
-    "to": "    source_arn            = \"${local.arn}:ses:${local.where}:identity/*\""
+    "from": "{ Sid = \"ReadCounts\", Effect = \"Allow\", Action = \"dynamodb:Query\", Resource = aws_dynamodb_table.notes.arn },",
+    "to": "{ Sid = \"ReadCounts\", Effect = \"Allow\", Action = [\"dynamodb:Query\", \"dynamodb:PutItem\"], Resource = aws_dynamodb_table.notes.arn },"
   },
   {
-    "name": "the Nuon config: the provision and maintenance roles may make SES senders again",
+    "name": "the triggers' role loses its boundary",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  description          = \"Shared notes sign-in triggers: read the table's sign-in counts, and write their own logs\"\n  permissions_boundary = aws_iam_policy.boundary.arn\n",
+    "to": "  description          = \"Shared notes sign-in triggers: read the table's sign-in counts, and write their own logs\"\n"
+  },
+  {
+    "name": "any user pool may run the triggers",
+    "file": "deploy/nuon/terraform/main.tf",
+    "from": "  principal     = \"cognito-idp.amazonaws.com\"\n  source_arn    = aws_cognito_user_pool.staff.arn\n",
+    "to": "  principal     = \"cognito-idp.amazonaws.com\"\n"
+  },
+  {
+    "name": "the day's emails used up shows as a red error, not a calm state with the reset",
+    "file": "app/page/notes.js",
+    "from": "      clocks.reset = Date.parse(d.resetAt);\n      showLimit();\n      return;",
+    "to": "      showError(where, err.message);\n      return;"
+  },
+  {
+    "name": "\"Send a new code\" never comes back by itself",
+    "file": "app/page/notes.js",
+    "from": "      again.disabled = waiting || state.busy.has('again');",
+    "to": "      again.disabled = true;"
+  },
+  {
+    "name": "the reset shows in UTC, not this browser's time",
+    "file": "app/page/notes.js",
+    "from": "    const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });",
+    "to": "    const time = d.toISOString().slice(11, 16);"
+  },
+  {
+    "name": "a server failure shows its long words on the sign-in step",
+    "file": "app/page/notes.js",
+    "from": "    if (err.status >= 500 && err.status !== 503) return 'Something went wrong. Try again.';\n",
+    "to": ""
+  },
+  {
+    "name": "the Nuon config: the provision and maintenance roles may add people by hand again",
     "file": "deploy/nuon/permissions/manage.json",
-    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
-    "to": "        \"ses:CreateEmailIdentity\",\n        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\""
+    "from": "        \"cognito-idp:CreateUserPoolClient\",",
+    "to": "        \"cognito-idp:AdminCreateUser\",\n        \"cognito-idp:CreateUserPoolClient\","
   },
   {
-    "name": "the Nuon config: the deprovision role may delete the stack's sender",
-    "file": "deploy/nuon/permissions/teardown.json",
-    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
-    "to": "        \"ses:DeleteEmailIdentity\",\n        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\""
+    "name": "the Nuon config: the installer asks for an email again",
+    "file": "deploy/nuon/inputs.toml",
+    "from": "[[input]]\nname         = \"team_name\"",
+    "to": "[[input]]\nname         = \"admin_email\"\ndisplay_name = \"Your work email\"\ndescription  = \"x\"\ngroup        = \"notes\"\ntype         = \"string\"\nrequired     = true\nsensitive    = false\n\n[[input]]\nname         = \"team_name\""
   },
   {
-    "name": "the Nuon config: the roles' boundary lets them do anything to an SES sender",
-    "file": "deploy/nuon/permissions/boundary.json",
-    "from": "        \"ses:GetEmailIdentity\",\n        \"ses:ListTagsForResource\"",
-    "to": "        \"ses:*\""
+    "name": "the after-install text sends people to the user pool again",
+    "file": "deploy/nuon/installer.json",
+    "from": "Anyone with the link can sign in with their email and gets a code.",
+    "to": "To let a colleague in, add their email to the install's Cognito user pool."
   }
 ]

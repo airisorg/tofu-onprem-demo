@@ -1,19 +1,19 @@
 // Runs Shared notes on this computer, with notes kept in memory: no AWS account needed.
 //
-//   npm start                              then open the address it prints and sign in as you@example.com
-//   PORT=9000 NOTES_EMAIL=ada@example.com npm start
+//   npm start               then open the address it prints and sign in with any email
+//   PORT=9000 npm start
 //
 // The server is the same code that runs in Lambda (server.js); only the store and Cognito differ, and there is no AWS
-// access portal for the panel's links to go through. Cognito is a stand-in here (localCognito) that keeps the one
-// person who may sign in, and prints each sign-in code in this terminal where Cognito would email it. Its tokens are
-// real JSON Web Tokens, signed with a key made at start, so the app checks them exactly as it checks Cognito's.
+// access portal for the panel's links to go through. Cognito is a stand-in here (localCognito) that signs up anyone,
+// as the pool does, and prints each sign-in code in this terminal where Cognito would email it. Its tokens are real
+// JSON Web Tokens, signed with a key made at start, so the app checks them exactly as it checks Cognito's.
 import { generateKeyPairSync, randomBytes, randomInt, randomUUID, sign } from 'node:crypto';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { createApp } = require('./server.js');
+const { createApp, createTrigger } = require('./server.js');
 
 /** The store server.js uses, with notes in memory instead of DynamoDB. */
 export function memoryStore() {
@@ -43,12 +43,25 @@ export function memoryStore() {
     async countCode(hash, { day, max }) {
       const c = codes.get(hash);
       if (!c || c.day !== day) {
-        codes.set(hash, { day, n: 1 });
+        codes.set(hash, { ...c, day, n: 1 });
         return true;
       }
       if (c.n >= max) return false;
       c.n += 1;
       return true;
+    },
+    async waitCode(hash, { at, gapMs }) {
+      const c = codes.get(hash);
+      if (!c) return 0;
+      if (c.at !== undefined && c.at > at - gapMs) return Math.max(1, c.at + gapMs - at);
+      c.at = at;
+      return 0;
+    },
+    async codeAt(hash) {
+      return codes.get(hash)?.at ?? null;
+    },
+    async fillCode(hash, { day, max }) {
+      codes.set(hash, { ...codes.get(hash), day, n: max });
     },
     async uncountCode(hash, { day }) {
       const c = codes.get(hash);
@@ -61,37 +74,45 @@ export function memoryStore() {
   };
 }
 
-// As the module's app client sets them: minutes a sign-in waits for its code, and minutes an access token lasts.
-const STEP_MINUTES = 10;
+// Minutes a code works, as Cognito's for a reset, and minutes an access token lasts, as the module's app client sets.
+const CODE_MINUTES = 60;
 const ACCESS_MINUTES = 60;
 const b64url = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
 const fail = (name, message) => Object.assign(new Error(message), { name });
-/** An address as Cognito shows where it sent a code: a***@e***. */
-const masked = (email) => `${email[0]}***@${email.split('@')[1][0]}***`;
 
 /**
- * A stand-in for the staff user pool and its app client, with the calls server.js makes (cognitoClient's shape) and
- * Cognito's own answers: an address with no sign-in is refused as Cognito refuses it when the app client hides who
- * exists (NotAuthorizedException), a wrong code is CodeMismatchException, and a sign-in step answered after the app
- * client's 10 minutes is NotAuthorizedException. `send` is where each code goes: this terminal, or a test's list.
+ * A stand-in for the user pool and its app client, with the calls server.js makes (cognitoClient's shape) and
+ * Cognito's own answers: sign-up takes any new address, a wrong code is CodeMismatchException, and a code used, replaced or older than an hour is ExpiredCodeException.
+ * `send` is where each code goes: this terminal, or a test's list. `trigger` is the pool's Lambda triggers
+ * (server.js's createTrigger), run as Cognito runs them: a sign-up or a code they refuse is refused, and nothing is sent.
  */
 export function localCognito({
   region = 'us-east-2',
   poolId = 'us-east-2_LocalPool1',
   clientId = 'local0app0client0000000000',
-  users = ['you@example.com'],
+  users = [],
   now = () => Date.now(),
   send = () => {},
+  trigger = async (event) => event,
 } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const kid = randomBytes(8).toString('hex');
   const issuer = `https://cognito-idp.${region}.amazonaws.com/${poolId}`;
   const people = new Map();
-  const steps = new Map(); // Cognito's session for each sign-in waiting for its code
+  const pending = new Map(); // the code each address may answer with, and when it was sent
   const refreshes = new Map(); // each refresh token, and whose it is
+  let failNext = null;
   const add = (email) => people.set(email.toLowerCase(), { sub: randomUUID(), email: email.toLowerCase() });
   users.forEach(add);
   const bySub = (sub) => [...people.values()].find((p) => p.sub === sub);
+  // As Cognito words a trigger's refusal to the caller.
+  const triggered = async (name, event) => {
+    try {
+      return await trigger(event);
+    } catch (err) {
+      throw fail('UserLambdaValidationException', `${name} failed with error ${err.message}.`);
+    }
+  };
   /** A token signed with this pool's key, with any claims a test gives. */
   const token = (claims, { key = privateKey, header = { kid, alg: 'RS256' } } = {}) => {
     const body = `${b64url(header)}.${b64url(claims)}`;
@@ -105,30 +126,34 @@ export function localCognito({
   return {
     issuer,
     clientId,
-    async startSignIn(email) {
-      const person = people.get(email.toLowerCase());
-      if (!person) throw fail('NotAuthorizedException', 'Incorrect username or password.');
-      const code = String(randomInt(0, 100_000_000)).padStart(8, '0');
-      const session = randomBytes(96).toString('base64');
-      steps.set(session, { sub: person.sub, code, at: now(), tries: 0 });
-      send(person.email, code);
-      return { session, username: person.sub, to: masked(person.email) };
+    // As cognitoClient's: an address already in the pool is left as it is (Cognito's UsernameExistsException).
+    async signUp(email) {
+      if (people.has(email.toLowerCase())) return;
+      await triggered('PreSignUp', { triggerSource: 'PreSignUp_SignUp', request: { userAttributes: { email } }, response: { autoConfirmUser: false, autoVerifyEmail: false, autoVerifyPhone: false } });
+      add(email);
     },
-    async answerCode({ username, session, code }) {
-      const step = steps.get(session);
-      if (!step || step.sub !== username) throw fail('NotAuthorizedException', 'Invalid session for the user.');
-      if (now() - step.at > STEP_MINUTES * 60_000) {
-        steps.delete(session);
-        throw fail('NotAuthorizedException', 'Invalid session for the user, session is expired.');
+    async sendCode(email) {
+      if (failNext) {
+        const err = failNext;
+        failNext = null;
+        throw err;
       }
-      if (code !== step.code) {
-        step.tries += 1;
-        if (step.tries >= 3) steps.delete(session);
-        throw fail('CodeMismatchException', 'Invalid code received for user');
+      const person = people.get(email.toLowerCase());
+      if (!person) throw fail('UserNotFoundException', 'Username/client id combination not found.');
+      await triggered('CustomMessage', { triggerSource: 'CustomMessage_ForgotPassword', request: { codeParameter: '{####}', userAttributes: { email: person.email } }, response: {} });
+      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      pending.set(person.email, { code, at: now() });
+      send(person.email, code);
+    },
+    async answerCode({ email, code }) {
+      const person = people.get(email.toLowerCase());
+      const step = person && pending.get(person.email);
+      if (!step || now() - step.at > CODE_MINUTES * 60_000) {
+        if (person) pending.delete(person.email);
+        throw fail('ExpiredCodeException', 'Invalid code provided, please request a code again.');
       }
-      steps.delete(session);
-      const person = bySub(step.sub);
-      if (!person) throw fail('UserNotFoundException', 'User does not exist.');
+      if (code !== step.code) throw fail('CodeMismatchException', 'Invalid verification code provided, please try again.');
+      pending.delete(person.email);
       const refresh = `${randomBytes(48).toString('base64url')}.${randomBytes(48).toString('base64url')}`;
       refreshes.set(refresh, person.sub);
       return { access: accessFor(person), refresh, expiresIn: ACCESS_MINUTES * 60 };
@@ -144,8 +169,9 @@ export function localCognito({
     async keys() {
       return [{ ...publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' }];
     },
-    // For tests: what an AWS admin changes in the pool, and tokens with chosen claims or keys.
-    invite: add,
+    // For tests: who is in the pool, what Cognito refuses, and tokens with chosen claims or keys.
+    failNextCode: (err) => { failNext = err; },
+    has: (email) => people.has(email.toLowerCase()),
     removePerson: (email) => {
       const person = people.get(email.toLowerCase());
       people.delete(email.toLowerCase());
@@ -179,11 +205,12 @@ function toEvent(req, body) {
   };
 }
 
-export function serve({ port = Number(process.env.PORT ?? 8787), email = process.env.NOTES_EMAIL ?? 'you@example.com', version = process.env.APP_VERSION ?? 'v2', log = console.log } = {}) {
+export function serve({ port = Number(process.env.PORT ?? 8787), version = process.env.APP_VERSION ?? 'v2', log = console.log } = {}) {
+  const store = memoryStore();
   const app = createApp({
     env: { APP_VERSION: version, TEAM_NAME: process.env.TEAM_NAME ?? 'Our team' },
-    store: memoryStore(),
-    cognito: localCognito({ users: [email], send: (to, code) => log(`  Sign-in code for ${to}: ${code}  (Cognito emails it; here it prints)`) }),
+    store,
+    cognito: localCognito({ trigger: createTrigger({ store }), send: (to, code) => log(`  Sign-in code for ${to}: ${code}  (Cognito emails it; here it prints)`) }),
     portal: async () => null, // no AWS access portal on this computer
     local: true,
   });
@@ -211,7 +238,7 @@ export function serve({ port = Number(process.env.PORT ?? 8787), email = process
     const at = server.address().port;
     log(`Shared notes (${version}) is running on this computer, with notes kept in memory.`);
     log(`  Open:      http://localhost:${at}/`);
-    log(`  Sign in as ${email}. Each code the page asks for prints here, where Cognito would email it.`);
+    log('  Sign in with any email. Each code the page asks for prints here, where Cognito would email it.');
   });
   return server;
 }

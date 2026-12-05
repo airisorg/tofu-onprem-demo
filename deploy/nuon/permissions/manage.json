@@ -209,20 +209,6 @@
       "Resource": "arn:aws:apigateway:*::/tags/*"
     },
     {
-      "Sid": "SignInSender",
-      "Effect": "Allow",
-      "Action": [
-        "ses:GetEmailIdentity",
-        "ses:ListTagsForResource"
-      ],
-      "Resource": "arn:aws:ses:*:*:identity/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
       "Sid": "CreateStaffUserPool",
       "Effect": "Allow",
       "Action": [
@@ -240,10 +226,6 @@
       "Sid": "StaffUserPool",
       "Effect": "Allow",
       "Action": [
-        "cognito-idp:AdminCreateUser",
-        "cognito-idp:AdminDeleteUser",
-        "cognito-idp:AdminGetUser",
-        "cognito-idp:AdminUpdateUserAttributes",
         "cognito-idp:CreateUserPoolClient",
         "cognito-idp:DeleteUserPool",
         "cognito-idp:DeleteUserPoolClient",
@@ -261,19 +243,6 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/install.nuon.co/id": "{{.nuon.install.id}}"
-        }
-      }
-    },
-    {
-      "Sid": "CognitoEmailServiceRole",
-      "Effect": "Allow",
-      "Action": [
-        "iam:CreateServiceLinkedRole"
-      ],
-      "Resource": "arn:aws:iam::*:role/aws-service-role/email.cognito-idp.amazonaws.com/*",
-      "Condition": {
-        "StringEquals": {
-          "iam:AWSServiceName": "email.cognito-idp.amazonaws.com"
         }
       }
     },
