@@ -127,6 +127,8 @@ test('sign-in needs no setup: the setup stack makes nothing of its own, the inst
   const installer = JSON.parse(read('./nuon/installer.json'));
   assert.equal(installer.post_install_markdown, "## Shared Notes is running\n\nOpen the notes page from this install's outputs (`app_url`).\n\nAnyone with the link can sign in with their email and gets a code.");
   assert.ok(!/SES|sandbox|user pool|add their email/i.test(installer.post_install_markdown));
+  assert.match(nuon('metadata.toml').readme, /Anyone with the notes page's link signs in with their email/);
+  assert.ok(!/add colleagues|AWS emails|confirm/i.test(nuon('metadata.toml').readme), 'nobody adds people, and nothing waits for a link');
 });
 
 test('the roles Nuon makes hold no AdministratorAccess, only this install\'s parts, and nothing beyond their boundary', () => {
