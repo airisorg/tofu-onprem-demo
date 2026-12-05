@@ -96,6 +96,8 @@ button[aria-busy="true"], button[aria-busy="true"]:disabled { opacity: 1; cursor
   animation: spin 0.7s linear infinite; flex: none;
 }
 .icon .spin { width: 13px; height: 13px; margin: 1.5px; }
+/* Pin keeps room for "Unpinning…" on its left, so its words sit beside Edit, not after a gap. */
+.icon:has(> .busy) { justify-items: end; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ghost { background: transparent; color: var(--ink-2); padding: 7px 11px; font-weight: 550; font-size: 14px; transition: background-color 0.12s ease; }
 .ghost:hover:not(:disabled) { background: var(--code-bg); color: var(--ink); }
