@@ -207,12 +207,13 @@
   }
 
   // One line under a field. It keeps its height empty, so nothing moves when a message appears. `action` adds a
-  // button after the words: [label, what it does].
-  function showError(which, message, action = null) {
+  // button after the words: [label, what it does]. A `quiet` line (a wait, not a mistake) is not red.
+  function showError(which, message, action = null, quiet = false) {
     const err = $(`[data-error="${which}"]`);
     if (!err) return;
     err.textContent = message;
     err.hidden = !message;
+    err.classList.toggle('quiet', quiet);
     if (message && action) {
       const button = el('button', { type: 'button', class: 'link' }, action[0]);
       button.addEventListener('click', action[1]);
@@ -252,7 +253,7 @@
     const send = $('[data-form="signin"] button');
     if (clocks.emailWait) {
       if (clocks.emailWait > now) {
-        showError('signin', `You can ask for another code in ${minSec(clocks.emailWait - now)}`);
+        showError('signin', `You can ask for another code in ${minSec(clocks.emailWait - now)}`, null, true);
         if (send) send.disabled = true;
       } else {
         clocks.emailWait = 0;

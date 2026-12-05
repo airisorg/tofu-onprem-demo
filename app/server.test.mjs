@@ -189,7 +189,7 @@ test('a wrong code is refused with what to do, and the right one still works in 
   const wrong = String((Number(code) + 1) % 1_000_000).padStart(6, '0');
   const res = await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code: wrong }, token: null });
   assert.equal(res.statusCode, 401);
-  assert.equal(res.data.error, "That code doesn't match. Check the newest email and try again.");
+  assert.equal(res.data.error, "That code doesn't match. Try again.");
   assert.equal(res.data.reason, 'wrong');
   assert.equal(res.data.tokens, undefined);
   assert.equal((await t.call('POST', '/api/session', { body: { challenge: asked.data.challenge, code }, token: null })).statusCode, 200);
@@ -203,7 +203,7 @@ test('a wrong code is refused with what to do, and the right one still works in 
   const held = setup({ cognito: (c) => ({ ...c, answerCode: async () => { throw Object.assign(new Error('Attempt limit exceeded, please try after some time.'), { name: 'LimitExceededException' }); } }) });
   const again = await held.askCode();
   const tries = await held.call('POST', '/api/session', { body: { challenge: again.data.challenge, code: '123456' }, token: null });
-  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries for this email. Wait an hour, then ask for a new code.']);
+  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries. Wait an hour, then try again.']);
 });
 
 test('an expired code is refused, and a new one works', async () => {
@@ -303,7 +303,7 @@ test('when Cognito says its own emails are used up first, the page says the same
   // Cognito's other limit is one address's, an hour long: said plainly, and the page's day is not spent.
   t.pool.failNextCode(Object.assign(new Error('Attempt limit exceeded, please try after some time.'), { name: 'LimitExceededException' }));
   const tries = await t.askCode(COLLEAGUE);
-  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries for this email. Wait an hour, then ask for a new code.']);
+  assert.deepEqual([tries.statusCode, tries.data.reason, tries.data.error], [429, 'tries', 'Too many tries. Wait an hour, then try again.']);
   t.clock += 60_000;
   assert.equal((await t.askCode('third@example.com')).statusCode, 200);
 });

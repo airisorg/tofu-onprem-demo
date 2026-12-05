@@ -534,7 +534,7 @@ test('the code step: a wrong code says why and empties the field; the right one 
       if (path === '/api/sign-in') return answer(200, { challenge: 'sample-challenge', to: 's***@e***', retryAt: new Date(Date.now() + 60_000).toISOString(), hours: 1 });
       if (path === '/api/session') {
         attempt += 1;
-        if (attempt === 1) return answer(401, { error: "That code doesn't match. Check the newest email and try again.", reason: 'wrong' });
+        if (attempt === 1) return answer(401, { error: "That code doesn't match. Try again.", reason: 'wrong' });
         return answer(200, { team: 'Example team', version: 'v2', features: { search: true }, tokens: { access: 'new-access', refresh: 'new-refresh', expiresIn: 3600 } });
       }
       return undefined;
@@ -554,7 +554,7 @@ test('the code step: a wrong code says why and empties the field; the right one 
   code.code.value = '111 222';
   code.listeners.submit[0]({ target: code, preventDefault: () => {} });
   await settle();
-  assert.equal(env.root.querySelector('[data-error="code"]').textContent, "That code doesn't match. Check the newest email and try again.");
+  assert.equal(env.root.querySelector('[data-error="code"]').textContent, "That code doesn't match. Try again.");
   assert.equal(code.code.value, '', 'the wrong code is not left in the field');
   assert.equal(env.root.querySelector('[data-view="signin"]').hidden, false, 'still on the code step');
   code.code.value = '123456';
@@ -708,7 +708,7 @@ test('other failures are one plain line each: no connection, the server, too man
   for (const [respond, line] of [
     [() => Promise.reject(new TypeError('Failed to fetch')), "Can't connect. Check your connection and try again."],
     [() => answer(500, { error: 'Something went wrong on the server. Try again; if it keeps happening, tell your AWS admin.' }), 'Something went wrong. Try again.'],
-    [() => answer(429, { error: 'Too many tries for this email. Wait an hour, then ask for a new code.', reason: 'tries' }, { 'Retry-After': '3600' }), 'Too many tries for this email. Wait an hour, then ask for a new code.'],
+    [() => answer(429, { error: 'Too many tries. Wait an hour, then try again.', reason: 'tries' }, { 'Retry-After': '3600' }), 'Too many tries. Wait an hour, then try again.'],
   ]) {
     const env = domEnv({ notes: [], stored: {}, respond: (path) => (path === '/api/sign-in' ? respond() : undefined) });
     await settle();

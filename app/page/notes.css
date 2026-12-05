@@ -135,6 +135,7 @@ input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: -
 /* One line under the field, kept when empty, so a message never moves the button. */
 .msg { min-height: 20px; margin: -6px 0 -4px; font-size: 13.5px; line-height: 20px; color: var(--bad); }
 .msg[hidden] { display: block !important; visibility: hidden; }
+.msg.quiet { color: var(--muted); font-variant-numeric: tabular-nums; }
 .again { display: grid; gap: 2px; }
 .again-note { min-height: 20px; font-size: 13.5px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .again-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -11px; }

@@ -50,10 +50,10 @@ const ID = /^[0-9a-z]{25}$/;
 
 // What the page says when sign-in cannot go on.
 const SIGN_IN = 'Sign in with your email.';
-const WRONG_CODE = "That code doesn't match. Check the newest email and try again.";
+const WRONG_CODE = "That code doesn't match. Try again.";
 const OLD_CODE = 'That code has expired.';
 const USED_UP = 'Sign-in emails are used up for today.';
-const TOO_MANY_TRIES = 'Too many tries for this email. Wait an hour, then ask for a new code.';
+const TOO_MANY_TRIES = 'Too many tries. Wait an hour, then try again.';
 const POOL_KEY = 'all'; // the whole page's count of emails, beside each address's (whose keys are 43-character hashes)
 
 // AWS Region codes, as the console names them.
