@@ -201,8 +201,8 @@
   {
     "name": "the page leaves the Export button off after an export",
     "file": "app/page/notes.js",
-    "from": "    } finally {\n      button.disabled = false;\n      button.textContent = 'Export';",
-    "to": "    } finally {\n      button.textContent = 'Export';"
+    "from": "      clearTimeout(timer);\n      if (slow && $(`[data-error=\"${slow[0]}\"]`)?.textContent === slow[1]) showError(slow[0], '');\n      button.setAttribute('aria-busy', 'false');\n      button.disabled = false;",
+    "to": "      clearTimeout(timer);\n      if (slow && $(`[data-error=\"${slow[0]}\"]`)?.textContent === slow[1]) showError(slow[0], '');\n      button.setAttribute('aria-busy', 'false');"
   },
   {
     "name": "a team may keep any number of notes",
@@ -243,20 +243,20 @@
   {
     "name": "the notes list sends every note at once",
     "file": "app/server.js",
-    "from": "store.list(PAGE_SIZE, { after, consistent: false })",
-    "to": "store.list(MAX_NOTES, { after, consistent: false })"
+    "from": "store.list(PAGE_SIZE, { after, consistent: after === null })",
+    "to": "store.list(MAX_NOTES, { after, consistent: after === null })"
   },
   {
     "name": "the notes list reads at full cost",
     "file": "app/server.js",
-    "from": "store.list(PAGE_SIZE, { after, consistent: false })",
+    "from": "store.list(PAGE_SIZE, { after, consistent: after === null })",
     "to": "store.list(PAGE_SIZE, { after })"
   },
   {
     "name": "the notes list never says where the next page starts",
     "file": "app/server.js",
-    "from": "return json(200, { notes: notes.map(shown), next: more && notes.length ? notes[notes.length - 1].id : null });",
-    "to": "return json(200, { notes: notes.map(shown), next: null });"
+    "from": "next: more && notes.length ? notes[notes.length - 1].id : null, ...(version === null ? {} : { version }) });",
+    "to": "next: null, ...(version === null ? {} : { version }) });"
   },
   {
     "name": "the page sent uncompressed in size",
@@ -291,8 +291,8 @@
   {
     "name": "the page reads only its first page of notes",
     "file": "app/page/notes.js",
-    "from": "} while (next && notes.length < MAX_SHOWN);",
-    "to": "} while (false);"
+    "from": "while (next && notes.length < MAX_SHOWN) {",
+    "to": "while (false) {"
   },
   {
     "name": "the page reads every note there is",
@@ -301,10 +301,10 @@
     "to": "const MAX_SHOWN = Infinity;"
   },
   {
-    "name": "the 30-second refresh reads every page again",
+    "name": "the page checks for changes while its tab is hidden",
     "file": "app/page/notes.js",
-    "from": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNewest();",
-    "to": "if (state.session && document.visibilityState === 'visible' && !editingNow()) loadNotes({ quiet: true });"
+    "from": "if (!state.session || live.checking || document.visibilityState !== 'visible') return;",
+    "to": "if (!state.session || live.checking) return;"
   },
   {
     "name": "AWS's own busy answer reads as \"something went wrong\"",
@@ -561,7 +561,7 @@
   {
     "name": "the page never renews an access token",
     "file": "app/page/notes.js",
-    "from": "if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true });",
+    "from": "if (res.status === 401 && signed && !renewed && state.tokens?.refresh && await renew()) return api(method, path, body, { tries, renewed: true, etag });",
     "to": ""
   },
   {
@@ -573,8 +573,8 @@
   {
     "name": "signing out keeps the tokens in this browser",
     "file": "app/page/notes.js",
-    "from": "    forget();\n    state.notes = [];\n    showSignIn();",
-    "to": "    state.notes = [];\n    showSignIn();"
+    "from": "    forget();\n    state.notes = [];\n    live.version = null;",
+    "to": "    state.notes = [];\n    live.version = null;"
   },
   {
     "name": "a wrong code stays in the field",
@@ -852,8 +852,8 @@
   {
     "name": "the README's typical month drifts from the sums",
     "file": "README.md",
-    "from": "about $0.48 (mostly",
-    "to": "about $0.38 (mostly"
+    "from": "about $2.10 (half",
+    "to": "about $2.00 (half"
   },
   {
     "name": "the page's daily cap on sign-in emails is skipped",
@@ -998,5 +998,126 @@
     "file": "deploy/nuon/installer.json",
     "from": "Anyone with the link can sign in with their email and gets a code.",
     "to": "To let a colleague in, add their email to the install's Cognito user pool."
+  },
+  {
+    "name": "sham: a comment in the page script (harmless)",
+    "file": "app/page/notes.js",
+    "from": "// One quiet line in an open note that someone else changed or deleted meanwhile.",
+    "to": "// One quiet line in an open note that another person changed or deleted meanwhile.",
+    "harmless": true
+  },
+  {
+    "name": "the notes list never answers 304, so every check reads every note",
+    "file": "app/server.js",
+    "from": "if (etag && ifNoneMatch(r.event).includes(etag)) return",
+    "to": "if (false) return"
+  },
+  {
+    "name": "the notes list answers 304 to any version, so changes never show",
+    "file": "app/server.js",
+    "from": "if (etag && ifNoneMatch(r.event).includes(etag)) return",
+    "to": "if (etag && ifNoneMatch(r.event).length) return"
+  },
+  {
+    "name": "the first page is read at half the cost, so it can be older than its version",
+    "file": "app/server.js",
+    "from": "consistent: after === null }",
+    "to": "consistent: false }"
+  },
+  {
+    "name": "a new note leaves the version where it was",
+    "file": "app/server.js",
+    "from": "UpdateExpression: 'ADD #n :by, #v :one',",
+    "to": "UpdateExpression: 'ADD #n :by',"
+  },
+  {
+    "name": "an edit leaves the version where it was",
+    "file": "app/server.js",
+    "from": "          ExpressionAttributeValues: { ':one': { N: '1' } },\n        }));\n        return toNote(out.Attributes);",
+    "to": "          ExpressionAttributeValues: { ':one': { N: '0' } },\n        }));\n        return toNote(out.Attributes);"
+  },
+  {
+    "name": "the version is read at full cost",
+    "file": "app/server.js",
+    "from": "        ProjectionExpression: '#v',\n        ConsistentRead: false,",
+    "to": "        ProjectionExpression: '#v',\n        ConsistentRead: true,"
+  },
+  {
+    "name": "on this computer a delete leaves the version where it was",
+    "file": "app/local.mjs",
+    "from": "      if (!notes.delete(id)) return false;\n      version += 1;",
+    "to": "      if (!notes.delete(id)) return false;"
+  },
+  {
+    "name": "the page's check names no version, so it reads every note every time",
+    "file": "app/page/notes.js",
+    "from": "etag: live.version === null ? null : `\"${live.version}\"`",
+    "to": "etag: null"
+  },
+  {
+    "name": "the page does not check when the window comes back into focus",
+    "file": "app/page/notes.js",
+    "from": "  window.addEventListener('focus', check);\n",
+    "to": ""
+  },
+  {
+    "name": "a busy check is followed by another 3 seconds later, however busy",
+    "file": "app/page/notes.js",
+    "from": "live.skip = live.backoff;",
+    "to": "live.skip = 0;"
+  },
+  {
+    "name": "the page checks every 30 seconds, not 3",
+    "file": "app/page/notes.js",
+    "from": "const CHECK_MS = 3000;",
+    "to": "const CHECK_MS = 30_000;"
+  },
+  {
+    "name": "a list read during this person's own change takes that change away",
+    "file": "app/page/notes.js",
+    "from": "    if (writes !== live.writes) return;\n",
+    "to": ""
+  },
+  {
+    "name": "another person's edit redraws the note someone is editing",
+    "file": "app/page/notes.js",
+    "from": "place($('[data-list=\"all\"]'), rest.map((n) => kept.get(n.id) ?? noteItem(n, q)));",
+    "to": "place($('[data-list=\"all\"]'), rest.map((n) => noteItem(n, q)));"
+  },
+  {
+    "name": "another person's edit replaces the open note's copy, so nothing says it changed",
+    "file": "app/page/notes.js",
+    "from": "        held.set(id, notes[at]);\n        notes[at] = mine;",
+    "to": "        notes[at] = mine;"
+  },
+  {
+    "name": "a note someone else deleted says nothing while it is open",
+    "file": "app/page/notes.js",
+    "from": "      : fresh === null ? 'Deleted by someone else.'",
+    "to": "      : fresh === null ? ''"
+  },
+  {
+    "name": "a slow code request never says it is still sending",
+    "file": "app/page/notes.js",
+    "from": "      }, [from, 'Still sending…']);",
+    "to": "      });"
+  },
+  {
+    "name": "the Add note button never shows Adding…",
+    "file": "app/page/index.html",
+    "from": "<span class=\"idle\">Add note</span><span class=\"busy\"><span class=\"spin\"></span>Adding…</span>",
+    "to": "Add note"
+  },
+  {
+    "name": "a working button changes width with its words",
+    "file": "app/page/notes.css",
+    "from": "button > .idle, button > .busy { grid-area: 1 / 1;",
+    "to": "button > .idle, button > .busy {"
+  },
+  {
+    "name": "the README counts checks at another pace than the page's",
+    "file": "deploy/cost.mjs",
+    "from": "export const CHECK_SECONDS = 3;",
+    "to": "export const CHECK_SECONDS = 5;"
   }
 ]
