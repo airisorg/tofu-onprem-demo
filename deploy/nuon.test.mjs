@@ -329,3 +329,24 @@ test('every policy name is unique across the roles: Nuon names each policy\'s st
   assert.ok(names.length >= 3, `found ${names.length} policies`);
   assert.equal(new Set(names).size, names.length, `a policy name is used by more than one role: ${names.join(', ')}`);
 });
+
+test('tofu-onprem.json, Tofu\'s manifest at the top of the repository, names this config folder, its Open app output, the Regions and how often customers approve, every key written out', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../tofu-onprem.json', import.meta.url), 'utf8'));
+  // Tofu fills no default and refuses an unknown key, so every key is here, and a Nuon app writes only its nuon block.
+  assert.deepEqual(Object.keys(manifest), ['manifestVersion', 'title', 'engine', 'nuon', 'regions', 'approvals']);
+  assert.deepEqual(Object.keys(manifest.nuon), ['configDir', 'appUrl']);
+  assert.equal(manifest.manifestVersion, 1);
+  assert.equal(manifest.engine, 'nuon');
+  assert.equal(manifest.title, nuon('metadata.toml').display_name);
+  // The folder Nuon reads, from the top of the repository: the one branch.toml hands Nuon.
+  assert.equal(manifest.nuon.configDir, 'deploy/nuon');
+  assert.equal(nuon('branch.toml').public_repo.directory, manifest.nuon.configDir);
+  // The output behind Open app: the one installer.tofu.json names, so the two never disagree.
+  assert.equal(manifest.nuon.appUrl, JSON.parse(read('./nuon/installer.tofu.json')).app_url_output);
+  // AWS Region codes as the manifest's schema takes them (no GovCloud or China), each once.
+  assert.ok(manifest.regions.length >= 1 && manifest.regions.length <= 40, `${manifest.regions.length} Regions`);
+  for (const region of manifest.regions) assert.match(region, /^(?!us-gov-|us-iso|cn-|eu-isoe-)[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}$/);
+  assert.equal(new Set(manifest.regions).size, manifest.regions.length);
+  // One of the installer's own three approvals settings (its TOFU_APPROVALS).
+  assert.ok(['every', 'first', 'none-after-setup'].includes(manifest.approvals), manifest.approvals);
+});

@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "title": "Shared Notes",
+  "engine": "nuon",
+  "nuon": {
+    "configDir": "deploy/nuon",
+    "appUrl": "{{.nuon.components.shared_notes.outputs.app_url}}"
+  },
+  "regions": ["us-east-1", "us-west-2"],
+  "approvals": "first"
+}
