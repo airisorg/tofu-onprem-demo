@@ -94,8 +94,8 @@ Which of the install's outputs holds the notes page's address is not one of Nuon
 
 ## What a customer's install makes
 
-The customer's AWS admin creates Nuon's setup stack in their account (about 25 minutes). It starts Nuon's installer
-machine there, which builds the module in `deploy/nuon/terraform`:
+The customer's AWS admin creates Nuon's setup stack in their account; the whole install, to a running app, takes
+about 20 minutes. The stack starts Nuon's installer machine there, which builds the module in `deploy/nuon/terraform`:
 
 - the notes table (DynamoDB);
 - the app (Lambda), its role and its log group;
