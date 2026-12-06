@@ -134,7 +134,9 @@ function createApp({
   // ---- Routes ---------------------------------------------------------------------------------------------------
 
   const routes = [
-    ['GET', /^\/$/, 'page', () => ({ status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Encoding': 'gzip' }, body: page.gzip, base64: true })],
+    ['GET', /^\/$/, 'page', (r) => (acceptsGzip(r.event?.headers?.['accept-encoding'])
+      ? { status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }, body: page.gzip, base64: true }
+      : { status: 200, page: true, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', Vary: 'Accept-Encoding' }, body: page.html })],
     ['GET', /^\/api\/health$/, 'health', () => json(200, { ok: true, version })],
 
     // Sign-in, step one: Cognito emails the address a code. Anyone may sign in, so an address new to the pool is signed
@@ -581,9 +583,25 @@ const SCRIPT_TAG = '<script src="notes.js" defer></script>';
 /**
  * page/index.html links its stylesheet and script, so the files open in a browser as they are. Served, both are
  * inlined: one request loads the page, and the content policy allows exactly these two by their hashes. The page is
- * always sent compressed, a third of its size, whatever the request asks for: anyone can ask for it, and the
- * customer's AWS bill pays for every byte sent to the internet. Every browser reads gzip.
+ * sent compressed, a third of its size, to every client that says it reads gzip (every browser does): the customer's AWS
+ * bill pays for every byte sent to the internet. A client that does not say so (a plain curl) gets it as it is.
  */
+/**
+ * Whether an Accept-Encoding header takes gzip: gzip (or x-gzip) or * listed with a weight above 0, and gzip not refused
+ * by name. No header takes nothing compressed.
+ */
+function acceptsGzip(header) {
+  const ways = new Map();
+  for (const part of String(header ?? '').toLowerCase().split(',').slice(0, 20)) {
+    const [name, ...params] = part.trim().split(';').map((x) => x.trim());
+    if (!name) continue;
+    const q = params.find((p) => p.startsWith('q='));
+    ways.set(name === 'x-gzip' ? 'gzip' : name, q ? Number(q.slice(2)) || 0 : 1);
+  }
+  if (ways.has('gzip')) return ways.get('gzip') > 0;
+  return (ways.get('*') ?? 0) > 0;
+}
+
 function renderPage({ html, css, js: source }) {
   if (!html.includes(STYLE_TAG) || !html.includes(SCRIPT_TAG)) throw new Error('page/index.html must link notes.css and notes.js exactly once');
   const js = withoutCommentLines(source);

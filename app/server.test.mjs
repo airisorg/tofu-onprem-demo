@@ -415,7 +415,7 @@ test('no page, answer or log line holds a code, an address, a token or the sign-
   await t.call('GET', '/api/notes');
   await t.call('POST', '/api/session/refresh', { body: { refresh: res.data.tokens.refresh }, token: null });
   await t.call('POST', '/api/sign-out', { body: { refresh: res.data.tokens.refresh }, token: null });
-  const page = gunzipSync(Buffer.from((await t.call('GET', '/')).body, 'base64')).toString('utf8');
+  const page = gunzipSync(Buffer.from((await t.call('GET', '/', { headers: { 'accept-encoding': 'gzip' } })).body, 'base64')).toString('utf8');
   const logs = JSON.stringify(t.logs);
   const secrets = { code, address: EMAIL, colleague: COLLEAGUE, 'user part': 'sample.teammate', access: res.data.tokens.access, refresh: res.data.tokens.refresh, step: asked.data.challenge };
   for (const [what, value] of Object.entries(secrets)) assert.ok(!logs.includes(value), `log: ${what}`);
@@ -461,7 +461,7 @@ test('each answer is in the proxy shape API Gateway reads, and sets no cookie', 
   const t = setup();
   const shape = (res) => Object.keys(res).filter((k) => k !== 'data').sort();
   const signIn = await t.signIn();
-  const answers = [signIn, await t.call('GET', '/api/notes'), await t.call('GET', '/'), await t.call('GET', '/api/nothing'), await t.call('POST', '/api/notes', { body: { text: 'x' } }), await t.call('POST', '/api/sign-out', { body: { refresh: t.refresh } })];
+  const answers = [signIn, await t.call('GET', '/api/notes'), await t.call('GET', '/', { headers: { 'accept-encoding': 'gzip' } }), await t.call('GET', '/api/nothing'), await t.call('POST', '/api/notes', { body: { text: 'x' } }), await t.call('POST', '/api/sign-out', { body: { refresh: t.refresh } })];
   for (const res of answers) {
     assert.deepEqual(shape(res), ['body', 'headers', 'isBase64Encoded', 'statusCode']);
     assert.ok(!Object.keys(res.headers).some((k) => k.toLowerCase() === 'set-cookie'), 'never a Set-Cookie header');
@@ -958,22 +958,30 @@ test('unknown paths are 404 and wrong methods are 405 with Allow', async () => {
   assert.deepEqual((await t.call('GET', '/api/health')).data, { ok: true, version: 'v2' });
 });
 
-test('the page is always sent compressed, at most a third of its size, whatever the request asks for', async () => {
+test('the page is sent compressed, at most a third of its size, to a client that reads gzip, and as it is to one that does not say so (a plain curl)', async () => {
   const t = setup();
-  for (const headers of [{}, { 'accept-encoding': 'identity' }, { 'accept-encoding': 'gzip, deflate, br' }]) {
-    const res = await t.call('GET', '/', { headers });
-    assert.equal(res.headers['Content-Encoding'], 'gzip');
+  for (const ae of ['gzip, deflate, br', 'br;q=1.0, gzip;q=0.8', 'x-gzip', '*', 'GZIP']) {
+    const res = await t.call('GET', '/', { headers: { 'accept-encoding': ae } });
+    assert.equal(res.headers['Content-Encoding'], 'gzip', ae);
+    assert.equal(res.headers.Vary, 'Accept-Encoding');
     assert.equal(res.isBase64Encoded, true);
     const sent = Buffer.from(res.body, 'base64');
     const html = gunzipSync(sent);
     assert.match(html.toString('utf8'), /^<!doctype html>/i);
     assert.ok(sent.length * 3 < html.length, `${sent.length} of ${html.length} bytes`);
   }
+  for (const headers of [{}, { 'accept-encoding': 'identity' }, { 'accept-encoding': 'gzip;q=0, deflate' }, { 'accept-encoding': '*;q=0' }, { 'accept-encoding': 'br' }]) {
+    const res = await t.call('GET', '/', { headers });
+    assert.equal(res.headers['Content-Encoding'], undefined, JSON.stringify(headers));
+    assert.equal(res.headers.Vary, 'Accept-Encoding');
+    assert.equal(res.isBase64Encoded, false);
+    assert.match(res.body, /^<!doctype html>/i);
+  }
 });
 
 test('the page inlines its stylesheet and script, and the content policy allows exactly those two', async () => {
   const t = setup();
-  const res = await t.call('GET', '/');
+  const res = await t.call('GET', '/', { headers: { 'accept-encoding': 'gzip' } });
   assert.equal(res.statusCode, 200);
   assert.equal(res.headers['Content-Type'], 'text/html; charset=utf-8');
   const html = gunzipSync(Buffer.from(res.body, 'base64')).toString('utf8');
@@ -1019,7 +1027,7 @@ test('the page is served without the lines of its script that are only a comment
   assert.equal(state, null, 'the walk ends outside any string');
   assert.deepEqual(insideText, [], 'no comment-only line sits inside a template literal');
   const t = setup();
-  const page = gunzipSync(Buffer.from((await t.call('GET', '/')).body, 'base64')).toString('utf8');
+  const page = gunzipSync(Buffer.from((await t.call('GET', '/', { headers: { 'accept-encoding': 'gzip' } })).body, 'base64')).toString('utf8');
   const script = /<script>([\s\S]*)<\/script>/.exec(page)[1];
   assert.ok(script.split('\n').every((l) => !/^\s*\/\//.test(l)), 'no comment-only line is sent');
   assert.ok(source.split('\n').some((l) => /^\s*\/\//.test(l)), 'while the source keeps them');
