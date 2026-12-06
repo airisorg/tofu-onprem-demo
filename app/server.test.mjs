@@ -987,6 +987,9 @@ test('the page inlines its stylesheet and script, and the content policy allows 
   const html = gunzipSync(Buffer.from(res.body, 'base64')).toString('utf8');
   assert.ok(!/<link\b[^>]*stylesheet/i.test(html) && !/<script\b[^>]*\bsrc=/i.test(html), 'nothing loads from elsewhere');
   assert.ok(!/\son[a-z]+\s*=/i.test(html), 'no inline event handlers');
+  // The maker is Tofu, as installer.json's vendor_name says; never a "test vendor" (owner, 12-05).
+  assert.match(html, /<footer class="foot">Shared notes <span data-version><\/span> · Tofu<\/footer>/);
+  assert.doesNotMatch(html, /test vendor/i);
   assert.ok(!/\sstyle\s*=/i.test(html), 'no inline style attributes');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
