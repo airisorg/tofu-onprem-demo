@@ -6,7 +6,7 @@ This repo is a sample vendor app, shipped to customers with [Nuon](https://nuon.
 here: the app, its Terraform module, and its Nuon app config. Nothing in it is specific to any one installer or
 dashboard; any tool that reads Nuon's app config can show and install it.
 
-![Shared notes, running on this computer](docs/notes.png)
+![The notes page: a box to write a note, a pinned note and the team's other notes](docs/notes.png)
 
 ## Try it on your computer
 

@@ -14,10 +14,10 @@
   "licence_url": "https://github.com/airisorg/tofu-onprem-demo/blob/main/LICENSE",
   "screenshots": [
     {
-      "src": "/samples/shared-notes.png",
+      "src": "https://raw.githubusercontent.com/airisorg/tofu-onprem-demo/nuon/docs/notes.png",
       "alt": "The notes page: a box to write a note, a pinned note and the team's other notes",
-      "width": 1600,
-      "height": 1028
+      "width": 1400,
+      "height": 900
     }
   ],
   "highlights": [
