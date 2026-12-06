@@ -1349,5 +1349,23 @@
     "from": "Other people's notes show up without a reload.",
     "to": "Other people's notes appear without a reload.",
     "harmless": true
+  },
+  {
+    "name": "page: sent compressed whatever the request asks for again (live walk 12-05 bug 11)",
+    "file": "app/server.js",
+    "from": "  if (ways.has('gzip')) return ways.get('gzip') > 0;\n  return (ways.get('*') ?? 0) > 0;",
+    "to": "  return true;"
+  },
+  {
+    "name": "page: gzip refused by q=0 is still sent gzip",
+    "file": "app/server.js",
+    "from": "  if (ways.has('gzip')) return ways.get('gzip') > 0;",
+    "to": "  if (ways.has('gzip')) return true;"
+  },
+  {
+    "name": "page: no Vary on the page, so a cache could hand gzip to a client that never asked",
+    "file": "app/server.js",
+    "from": "'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }",
+    "to": "'Content-Encoding': 'gzip' }"
   }
 ]

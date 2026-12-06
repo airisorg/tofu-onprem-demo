@@ -247,6 +247,12 @@ test('the front page\'s fields have the shape Tofu\'s installer reads, so none i
     assert.ok(filled(s.alt), `${where}: alt says what the picture shows`);
     for (const k of ['width', 'height']) assert.ok(Number.isInteger(s[k]) && s[k] >= 1 && s[k] <= 10000, `${where}: ${k} in whole pixels`);
   });
+  // The picture is this repository's docs/notes.png (version 1, the notes page as a team sees it: live walk 12-05 bug 8),
+  // by its raw address on the nuon branch, at half its pixels (it is taken at 2x).
+  const [shot] = installer.screenshots;
+  assert.equal(shot.src, 'https://raw.githubusercontent.com/airisorg/tofu-onprem-demo/nuon/docs/notes.png');
+  const png = readFileSync(new URL('../docs/notes.png', import.meta.url));
+  assert.deepEqual([shot.width * 2, shot.height * 2], [png.readUInt32BE(16), png.readUInt32BE(20)], 'width and height are the picture\'s, at 2x');
   items('highlights', (h, where) => {
     only(h, ['title', 'text'], where);
     assert.ok(filled(h.title), `${where}: title`);
