@@ -28,6 +28,7 @@ request took.
 | Folder | What it holds |
 |---|---|
 | `app/` | The app: one Lambda handler (`server.js`) and its page (`page/`), which `bundle.mjs` inlines into the one file Lambda runs; a local server with an in-memory store (`local.mjs`); and tests |
+| `tofu-onprem.json` | Tofu's manifest: the one file Tofu's on-prem delivery reads first, naming the Nuon config folder ([below](#tofus-manifest)) |
 | `deploy/nuon/` | Nuon's app config: the TOML files Nuon reads from git, the roles' policies (`permissions/`), the installer settings (`installer.json`, `installer.theme.json`, `installer.tofu.json`), and the Terraform module (`terraform/`) |
 | `deploy/build.mjs` | Builds the zip the module deploys, which runs as the app and as the user pool's triggers |
 | `deploy/cost.mjs` | Works out what a month costs, using AWS's public prices |
@@ -91,6 +92,15 @@ The installer's brand colour is not one of Nuon's fields, so it sits apart, in `
 Which of the install's outputs holds the notes page's address is not one of Nuon's installer fields either. Tofu's own
 `deploy/nuon/installer.tofu.json` names it, in Nuon's template words:
 `{ "app_url_output": "{{.nuon.components.shared_notes.outputs.app_url}}" }`. The installer shows **Open app** from it.
+
+### Tofu's manifest
+
+`tofu-onprem.json`, at the top of the repository, is the one file Tofu's on-prem delivery reads to deliver this app.
+It names the Nuon config folder (`deploy/nuon`), the output behind **Open app** (the one `installer.tofu.json` names),
+the Regions customers may install in, and how often a customer approves: `first` asks for the setup plan and the
+app's first plan of each run, and applies the rest of that run on its own. Tofu checks the file and the folder it
+names, then lists what it will do, before anything is made. Nuon never reads it, so a push that changes only this file
+starts no Nuon run (`branch.toml` runs on `deploy/nuon/**`).
 
 ## What a customer's install makes
 

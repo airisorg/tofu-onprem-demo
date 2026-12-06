@@ -1367,5 +1367,23 @@
     "file": "app/server.js",
     "from": "'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }",
     "to": "'Content-Encoding': 'gzip' }"
+  },
+  {
+    "name": "manifest: Open app read from another output than installer.tofu.json names",
+    "file": "tofu-onprem.json",
+    "from": "\"appUrl\": \"{{.nuon.components.shared_notes.outputs.app_url}}\"",
+    "to": "\"appUrl\": \"{{.nuon.components.shared_notes.outputs.version}}\""
+  },
+  {
+    "name": "manifest: a config folder Nuon does not read",
+    "file": "tofu-onprem.json",
+    "from": "\"configDir\": \"deploy/nuon\"",
+    "to": "\"configDir\": \"deploy\""
+  },
+  {
+    "name": "manifest: approvals not one of the installer's three",
+    "file": "tofu-onprem.json",
+    "from": "\"approvals\": \"first\"",
+    "to": "\"approvals\": \"customer-approves\""
   }
 ]
