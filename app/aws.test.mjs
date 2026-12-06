@@ -382,7 +382,8 @@ test('every answer fits the cost estimate: one with no note sends at most ANSWER
       routeKey: '$default',
       rawPath,
       rawQueryString,
-      headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      // A browser's: every browser reads gzip, so the page comes compressed (app/server.js acceptsGzip).
+      headers: { host, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'accept-encoding': 'gzip, deflate, br', ...(token ? { authorization: `Bearer ${token}` } : {}) },
       requestContext: { domainName: host, http: { method, path: rawPath, sourceIp: '198.51.100.20' }, routeKey: '$default', stage: '$default' },
       body: raw ?? (body === undefined ? undefined : JSON.stringify(body)),
       isBase64Encoded: false,
